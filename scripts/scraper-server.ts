@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { config } from "dotenv";
 import { scrapeTitle, ScrapeError, closeScraper } from "../lib/scraper";
+import { normalizeApiKey } from "../lib/api-key";
 
 config({ path: [".env.local", ".env"] });
 
@@ -10,8 +11,9 @@ config({ path: [".env.local", ".env"] });
 const PORT = Number(process.env.PORT ?? process.env.SCRAPER_PORT ?? 3333);
 const SECRET = process.env.SCRAPER_SECRET;
 
-// The scrape payload is a single short input string — anything near this cap
-// is abuse, and buffering unbounded bodies would let a client exhaust memory.
+// The scrape payload is a short input string and an optional API key —
+// anything near this cap is abuse, and buffering unbounded bodies would let a
+// client exhaust memory.
 const MAX_BODY_BYTES = 64 * 1024;
 
 const READS = "any-site";
@@ -67,8 +69,9 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   let input: unknown;
+  let apiKey: unknown;
   try {
-    ({ input } = JSON.parse(Buffer.concat(chunks).toString()));
+    ({ input, apiKey } = JSON.parse(Buffer.concat(chunks).toString()));
   } catch {
     res.writeHead(400, { "Content-Type": "application/json" })
        .end(JSON.stringify({ error: "Invalid JSON" }));
@@ -84,10 +87,20 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // The user's key for the title's site's official API (nhentai's), sent by
+  // the app from /account. It takes the place of this host's NHENTAI_API_KEY,
+  // and goes out only in a request to that API. Checked here as well as on
+  // save, because it ends up in an HTTP header.
+  if (apiKey !== undefined && apiKey !== null && (typeof apiKey !== "string" || normalizeApiKey(apiKey) === null)) {
+    res.writeHead(400, { "Content-Type": "application/json" })
+       .end(JSON.stringify({ error: "Invalid 'apiKey'", code: "BAD_INPUT", reads: READS }));
+    return;
+  }
+
   // `reads: "any-site"` tells the app this host reads any site, so a 400 from
   // it is a verdict about the link — not a sign of an outdated host.
   try {
-    const { scraped, via } = await scrapeTitle(input);
+    const { scraped, via } = await scrapeTitle(input, { apiKey: typeof apiKey === "string" ? apiKey : null });
     res.writeHead(200, { "Content-Type": "application/json" })
        .end(JSON.stringify({ scraped, via, reads: READS }));
   } catch (e) {

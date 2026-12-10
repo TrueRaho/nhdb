@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { getSessionUser, requireUserIdOrRedirect } from "../../lib/session";
 import { listScraperEndpoints, SCRAPER_ENDPOINT_LIMIT } from "../../lib/scraper-endpoints";
 import { secretStorageAvailable } from "../../lib/secret-box";
+import { hasApiKey } from "../../lib/api-keys";
 import { AccountFrame, AccountSkeleton, AccountView } from "../../components/AccountView";
 
 export const metadata: Metadata = {
@@ -24,7 +25,9 @@ export default function AccountPage() {
 
 async function AccountBody() {
   const userId = await requireUserIdOrRedirect("/account");
-  const [user, endpoints] = await Promise.all([getSessionUser(), listScraperEndpoints(userId)]);
+  const [user, endpoints, apiKeySaved] = await Promise.all([
+    getSessionUser(), listScraperEndpoints(userId), hasApiKey(userId),
+  ]);
 
   return (
     <AccountView
@@ -35,6 +38,7 @@ async function AccountBody() {
       // Surfaced so a deployment missing SCRAPER_CRED_KEY explains itself in
       // the form rather than only when a save fails.
       secretStorageReady={secretStorageAvailable()}
+      hasApiKey={apiKeySaved}
     />
   );
 }

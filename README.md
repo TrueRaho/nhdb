@@ -55,6 +55,40 @@ In development only, `SCRAPER_SERVICE_URL` / `SCRAPER_SERVICE_URL_FALLBACK` act
 as a default when nothing is registered, so `pnpm dev` works against a local
 `pnpm scraper` with no setup. Production ignores them.
 
+### nhentai API key (optional)
+
+nhentai's gallery pages now show an age gate instead of the gallery, and
+nhentai asks apps to use its [official API](https://nhentai.net/api/v2/docs)
+instead. The scraper reads nhentai titles through it first. Without a key
+nhentai allows 20 titles a minute per IP address; with a key, 45.
+
+1. Sign in to nhentai and create a key under API keys in your
+   [account settings](https://nhentai.net/user/settings#apikeys). nhentai shows
+   the key only once, so copy it right away.
+2. Paste it under **nhentai API key** on `/account` and save. Each account has
+   its own key.
+3. Or set it on the scraper machine instead: add `NHENTAI_API_KEY=<key>` to the
+   `.env` next to `pnpm scraper` and restart it (on Render, add it as an
+   environment variable of the service).
+
+A key saved on `/account` takes precedence over a host's `NHENTAI_API_KEY`.
+Like host secrets, it is stored encrypted under `SCRAPER_CRED_KEY` and is never
+shown again or included in exports. The app sends it only to your own scraper
+hosts, and only with nhentai titles. A host sends it only to nhentai's API, as
+`Authorization: Key <key>`. Pages, other sites and nhentai's media server list
+never receive it. A host started before this feature ignores the key from
+`/account`, so update and restart it.
+
+The scraper also follows the rest of nhentai's API guidance:
+- it identifies itself with a `User-Agent` naming the project and this
+  repository: `nhdb/0.1 (https://github.com/TrueRaho/nhdb; self-hosted doujin
+  collection catalogue)`;
+- it uses cover paths exactly as the API returns them;
+- after a `429` it stops calling the API for the time in `Retry-After` (a minute
+  if the header is missing) and reads titles from their pages meanwhile.
+
+Without a key, or with a wrong one, scraping still works at the anonymous rate.
+
 ## Existing collection
 
 Migration `6_multi_user` preserves existing rows under `nhdb:unclaimed`. After
@@ -87,6 +121,7 @@ be deployed together because the old client uses single-user keys; the same goes
 for migration 9 (title sources), since the new code writes `source`/`source_id`.
 Migration 9a (any-site titles) only widens and relaxes, so the previous app
 version keeps working against it; it may be applied before the code ships.
+Migration 9c (API keys) only adds a table, so it may ship early too.
 Scraper hosts should be updated too — an older host still serves nhentai, but
 answers other sites' links with an error the app reports as "older version".
 

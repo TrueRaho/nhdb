@@ -1,0 +1,44 @@
+{
+  "url": "https://nhentai.net/g/612904/",
+  "description": "nhentai.net gallery address as the server sends it since the 2026 SvelteKit redesign, before the visitor confirmed their age (impit path, no JS). Reconstructed from the live page's structure with synthetic gallery data. The body is only a date-of-birth age gate (form with autocomplete=bday-month/-day/-year inputs and a submit button): no <title>, no gallery markup. What the page's scripts render from rides along as SvelteKit data-sveltekit-fetched copies of the API answers it fetched — /api/v2/zones and /api/v2/galleries/<id>?include=related,… — each a wrapper whose body is the JSON answer as a string. The gallery answer has title {english, japanese, pretty}, num_pages, upload_date in unix seconds, tags with type (category, language, tag, parody, artist, group, character), url and count, cover/thumbnail as bare paths (the media servers are not in the page, so no cover is read), and two related galleries with their own ids and credits. A comment at the top asks scrapers to use the official API.",
+  "rendered": false,
+  "expect": {
+    "gallery": true,
+    "source_id": "612904",
+    "title_name": "Paper Lantern Uwqmte",
+    "pages": 31,
+    "uploaded_at": "2023-11-14",
+    "image_link": "",
+    "tags": [
+      "full color",
+      "glasses",
+      "ponytail",
+      "kimono"
+    ],
+    "artists": [
+      "quill hoza"
+    ],
+    "groups": [
+      "quill mbrt"
+    ],
+    "parodies": [
+      "quill dmfa"
+    ],
+    "characters": [
+      "penxoqa",
+      "penzurt"
+    ],
+    "not": {
+      "tags": [
+        "english",
+        "translated",
+        "doujinshi",
+        "quill dmfa",
+        "quill hoza"
+      ],
+      "groups": [
+        "quill cpmt"
+      ]
+    }
+  }
+}

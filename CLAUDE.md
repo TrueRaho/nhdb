@@ -155,6 +155,24 @@ Three things here are load-bearing and easy to undo:
 A title comes from **any gallery site**. There is no site list and no per-site
 code — the user asked for exactly that, so do not add one back ("support site
 X" means a better generic rule plus a fixture, never an `if (host === …)`).
+**One owner-approved exception (2026-12): official APIs.** A site that
+publishes a JSON API for one title and asks clients to use it is read through
+it first (`OFFICIAL_APIS` in `lib/scraper.ts`; today only nhentai, whose
+redesign serves an age gate instead of the gallery). An entry is addresses
+only; the answer goes through the generic `readData`, never per-site parsing,
+and any failure falls through to the page and the browser. Do not grow it
+into a site list for sites without an official API. Following nhentai's API
+docs, those requests send `API_USER_AGENT`, and after a 429 the API is skipped
+for its `Retry-After` (`_apiBackoff`: 60 s default, 10 min cap). Media paths
+are used exactly as given. **The key** is per user: it is saved on `/account`
+(`api_keys`, migration `9c_api_keys`, `lib/api-keys.ts`, sealed like host
+secrets, never sent to the browser). `/api/scrape` reads it only for an nhentai
+ref and sends it in the host request body as `apiKey`. The host
+(`scrapeTitle(ref, { apiKey })`) prefers it to its own `NHENTAI_API_KEY` and
+sends it only to the gallery API (not `/api/v2/cdn`, not pages). Keys are
+validated in client-safe `lib/api-key.ts` on save and again on the host,
+because they end up in a header. A wrong key is harmless: the gallery API
+answers anonymously.
 
 **Identity** (`lib/sources.ts`, client-safe; the paste box, `?add=`,
 `/add/<link>`, `/api/scrape` and the scraper host all parse through it) is
@@ -217,7 +235,11 @@ link is from namespace > row label > path words, count badges, `a | b`
 aliases, format words, the doujin title convention, labeled page/date rows,
 reader links, marked/lazy/CSS covers. It answers `gallery`, `follow` (content
 warning, age gate, reader → gallery) or `none` (listing, 404, login wall,
-article). **Measure changes against the corpus** (`lib/scrapers/fixtures/`,
+article). A page whose markup reads as `none` is then read from the JSON it
+embeds (`readData`: SvelteKit `data-sveltekit-fetched`, `__NEXT_DATA__`) — only
+an object whose id is the address's id, by field conventions (title spellings,
+`num_pages`, unix/ISO dates, tags with a `type` mapped through the same
+`WORDS`, cover paths completed from a server list such as `thumb_servers`). **Measure changes against the corpus** (`lib/scrapers/fixtures/`,
 run by `lib/scrapers/corpus.test.ts`): a tweak that fixes one site and breaks
 another is not a fix. The corpus includes reconstructed and trimmed live pages, with credentials
 and tracking removed. A failing live page becomes a new sanitised fixture;
@@ -454,7 +476,10 @@ re-scrape's upsert.
 the site-agnostic `readPage` (`lib/scrapers/extract.ts`), follows what the
 reading points at (≤ 2 hops, same site), and checks every address with
 `assertPublicHostname` (`lib/net-address.ts` — deliberately not `server-only`,
-the scraper host is plain Node) before fetching it. Two layers:
+the scraper host is plain Node) before fetching it. Before the page, a site
+with an official API is asked through it (layer 0 above; a key — the user's
+from `/account`, else `NHENTAI_API_KEY` — raises nhentai's anonymous 20/min to
+45). Two page layers:
 
 1. **impit** — TLS/HTTP2-impersonating HTTP client that passes Cloudflare's
    fingerprint gate without a browser (~200 ms). Fast path. Its `proxyUrl`
@@ -464,8 +489,11 @@ the scraper host is plain Node) before fetching it. Two layers:
 2. **Playwright** (playwright-extra + stealth) — a warm singleton browser used
    when impit is challenged **or** the page it got did not read as a title
    (client-rendered sites like Hitomi have no title until their scripts run);
-   it waits for network idle instead of a site-specific selector. The response
-   reports `via: "impit" | "fallback"`.
+   it waits for network idle instead of a site-specific selector, and answers a
+   date-of-birth age gate in the standard `autocomplete="bday-…"` fields (then
+   `form.requestSubmit()`) before reading. The response reports
+   `via: "impit" | "fallback"`; Playwright errors are cut to their first line
+   (the install banner otherwise reached the add list).
    Its HTTP(S) traffic, including redirects, passes through a loopback-only
    HTTP/CONNECT proxy (`lib/scraper-proxy.ts`) which checks all DNS answers and
    connects to the checked IP. Keep the proxy lifetime tied to the warm browser

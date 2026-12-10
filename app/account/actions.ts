@@ -9,6 +9,8 @@ import {
   type ScraperEndpointInput,
   type ScraperEndpointView,
 } from "../../lib/scraper-endpoints";
+import { ApiKeyError, saveApiKey } from "../../lib/api-keys";
+import { MAX_API_KEY_LENGTH } from "../../lib/api-key";
 
 export type SaveEndpointsResult =
   | { ok: true; endpoints: ScraperEndpointView[] }
@@ -52,4 +54,31 @@ export async function saveScraperEndpointsAction(rows: ScraperEndpointInput[]): 
   // Read back rather than echoing the input: the stored form is normalised
   // (trailing slashes dropped, labels trimmed) and hasSecret is derived.
   return { ok: true, endpoints: await listScraperEndpoints(userId) };
+}
+
+export type SaveApiKeyResult =
+  | { ok: true; hasKey: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Save the caller's nhentai API key, or remove it with `""`.
+ *
+ * The key is never echoed back: the answer says only whether one is saved,
+ * which is all the form ever shows (see lib/api-keys.ts).
+ */
+export async function saveApiKeyAction(key: string): Promise<SaveApiKeyResult> {
+  const userId = await requireUserId();
+
+  // A public POST endpoint: re-check the type, and refuse a body far past any
+  // key before it is trimmed or encrypted.
+  if (typeof key !== "string" || key.length > MAX_API_KEY_LENGTH * 4) {
+    return { ok: false, error: "Invalid request" };
+  }
+  try {
+    return { ok: true, hasKey: await saveApiKey(userId, key) };
+  } catch (e) {
+    if (e instanceof ApiKeyError) return { ok: false, error: e.message };
+    console.error("saving the API key failed:", e);
+    return { ok: false, error: "Could not save. Try again." };
+  }
 }
