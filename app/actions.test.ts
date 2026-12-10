@@ -14,6 +14,7 @@ import { requireUserId } from "../lib/session";
 import { updateTag } from "next/cache";
 import type { ScrapeResult } from "../lib/scrape-payload";
 import { UsageLimitError } from "../lib/usage-limits";
+import { MAX_COMMIT_BATCH } from "../lib/commit-batch";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -22,6 +23,7 @@ beforeEach(() => {
 
 const protectedCalls: [string, () => Promise<unknown>][] = [
   ["commit", () => actions.commitScrapedAction({} as ScrapeResult)],
+  ["batch commit", () => actions.commitScrapedBatchAction([{} as ScrapeResult])],
   ["delete", () => actions.deleteTitleAction(1)],
   ["read", () => actions.markReadAction(1)],
   ["rename", () => actions.updateAlterNameAction(1, "name")],
@@ -157,6 +159,79 @@ describe("add flow actions", () => {
     expect(item).toMatchObject({
       hashtag: 1_000_000_009, source: "some-gallery.net", sourceId: "4242", url: "https://www.some-gallery.net/g/4242/",
       alterName: "",
+    });
+  });
+
+  describe("batch commit", () => {
+    const nh = (id: number) => ({ source: "nhentai", source_id: String(id) }) as unknown as ScrapeResult;
+    const rowFor = (payload: unknown) => {
+      const id = Number((payload as { source_id: string }).source_id);
+      return savedRow({ hashtag: id, source: "nhentai", sourceId: String(id), url: `https://nhentai.net/g/${id}/` });
+    };
+
+    it("writes the titles one after another and invalidates once for all of them", async () => {
+      let releaseFirst!: () => void;
+      const gate = new Promise<void>((r) => { releaseFirst = r; });
+      vi.mocked(titles.upsertScrapedTitle)
+        .mockImplementationOnce(async (_user, payload) => { await gate; return rowFor(payload); })
+        .mockImplementation(async (_user, payload) => rowFor(payload));
+
+      const pending = actions.commitScrapedBatchAction([nh(11), nh(22)]);
+      await Promise.resolve();
+      await Promise.resolve();
+      // The serialized-write contract: the second title waits for the first.
+      expect(titles.upsertScrapedTitle).toHaveBeenCalledOnce();
+      releaseFirst();
+      const outcomes = await pending;
+
+      expect(vi.mocked(titles.upsertScrapedTitle).mock.calls).toEqual([["user-a", nh(11)], ["user-a", nh(22)]]);
+      expect(outcomes).toEqual([
+        { item: expect.objectContaining({ hashtag: 11 }) },
+        { item: expect.objectContaining({ hashtag: 22 }) },
+      ]);
+      expect(vi.mocked(updateTag).mock.calls.map(([tag]) => tag)).toEqual([
+        "titles-list:user-a",
+        "title:user-a:11", "similar:user-a:11",
+        "title:user-a:22", "similar:user-a:22",
+        "similar:user-a", "dataset:user-a", "stats:user-a",
+      ]);
+    });
+
+    it("reports each failure in its place and keeps going", async () => {
+      const invalid = Object.assign(new Error("tags has more than 64 entries"), { name: "ValidationError" });
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.mocked(titles.upsertScrapedTitle)
+        .mockRejectedValueOnce(new UsageLimitError("New-title limit reached (240/hour). Try again later.", 60))
+        .mockRejectedValueOnce(invalid)
+        .mockRejectedValueOnce(new Error("connection reset by 10.0.0.7"))
+        .mockImplementationOnce(async (_user, payload) => rowFor(payload));
+
+      const outcomes = await actions.commitScrapedBatchAction([nh(1), nh(2), nh(3), nh(4)]);
+      expect(outcomes).toEqual([
+        { error: "New-title limit reached (240/hour). Try again later." },
+        { error: "tags has more than 64 entries" },
+        // Internal failures are logged, never handed to the browser.
+        { error: "save failed" },
+        { item: expect.objectContaining({ hashtag: 4 }) },
+      ]);
+      expect(logged).toHaveBeenCalledOnce();
+      expect(vi.mocked(updateTag).mock.calls.map(([tag]) => tag)).toContain("title:user-a:4");
+      expect(vi.mocked(updateTag).mock.calls.map(([tag]) => tag)).not.toContain("title:user-a:1");
+      logged.mockRestore();
+    });
+
+    it("invalidates nothing when nothing was saved", async () => {
+      vi.mocked(titles.upsertScrapedTitle).mockRejectedValue(new UsageLimitError("Title limit reached (5000).", 60));
+      await actions.commitScrapedBatchAction([nh(1)]);
+      expect(updateTag).not.toHaveBeenCalled();
+    });
+
+    it("refuses an oversized batch before writing anything", async () => {
+      const tooMany = Array.from({ length: MAX_COMMIT_BATCH + 1 }, (_, i) => nh(i + 1));
+      await expect(actions.commitScrapedBatchAction(tooMany)).rejects.toThrow(`at most ${MAX_COMMIT_BATCH}`);
+      await expect(actions.commitScrapedBatchAction("nope" as never)).rejects.toThrow();
+      expect(titles.upsertScrapedTitle).not.toHaveBeenCalled();
+      expect(updateTag).not.toHaveBeenCalled();
     });
   });
 

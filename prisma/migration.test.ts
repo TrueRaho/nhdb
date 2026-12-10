@@ -11,7 +11,7 @@ import { isLegacySource, isSourceKey, legacyUrl, MAX_URL, siteKey, titleUrl } fr
 import { claimStatements, COLLECTION_TABLES } from "../scripts/lib/claim";
 import type { Prisma } from "../lib/generated/prisma/client";
 import type { ScrapeResult } from "../lib/scrape-payload";
-import { titleUpsertSql } from "../lib/title-upsert";
+import { relinkSql, titleUpsertSql, type LinkKind } from "../lib/title-upsert";
 import { coverBytePrecheckSql, usageBudgetSql, userWriteLockSql, type UsageBudget } from "../lib/usage-budget";
 import { COVER_GLOBAL_BYTES, COVER_GLOBAL_REQUESTS, COVER_USER_BYTES, COVER_USER_REQUESTS, READ_LIMIT, TITLE_LIMIT } from "../lib/usage-limits";
 import { markReadSql } from "../lib/read-log";
@@ -751,6 +751,63 @@ describe.skipIf(!databaseUrl)("multi-user PostgreSQL migration", { timeout: DB_T
       expect(upsertBefore9a("hitomi", "77", "three")).toBe(key);
       expect(query("SELECT url, title_name FROM titles WHERE source = 'hitomi'"))
         .toBe("https://hitomi.la/galleries/77.html|three");
+    });
+  });
+
+  // lib/title-upsert.ts relinkSql against the real migration-3/6 triggers.
+  describe("title links (relinkSql)", () => {
+    // Three titles of one user; #1 and #2 share tag "a", #3 carries only "a".
+    function seed() {
+      query(`INSERT INTO titles (user_id, hashtag, source, source_id, title_name, image_link, pages)
+          SELECT 'u', n, 'nhentai', n::text, 't', '', 1 FROM generate_series(1, 3) n;
+        INSERT INTO tags (user_id, tag_name, tag_link) VALUES ('u', 'a', ''), ('u', 'b', ''), ('u', 'c', '');
+        INSERT INTO artists (user_id, artist_name, artist_link) VALUES ('u', 'x', ''), ('u', 'y', '');`);
+      const id = (table: string, column: string, name: string) =>
+        Number(query(`SELECT id_${column} FROM ${table} WHERE user_id = 'u' AND ${column}_name = '${name}'`));
+      return { tag: (name: string) => id("tags", "tag", name), artist: (name: string) => id("artists", "artist", name) };
+    }
+    const relink = (hashtag: number, kind: LinkKind, ids: number[]) =>
+      query(`BEGIN;\n${relinkSql("u", hashtag, kind, ids).map((q) => withLiterals(q) + ";").join("\n")}\nCOMMIT;`);
+    const stats = () => query(`SELECT string_agg(tag_name || '=' || title_count, ',' ORDER BY tag_name) FROM tags WHERE user_id = 'u';
+      SELECT string_agg(hashtag || '=' || coalesce(avg_tag_value::text, 'NULL'), ',' ORDER BY hashtag) FROM titles WHERE user_id = 'u'`);
+    // xmin moves whenever a row is rewritten, so an unchanged one proves no trigger touched it.
+    const versions = () => query("SELECT string_agg(xmin::text, ',' ORDER BY hashtag) FROM titles WHERE user_id = 'u'");
+
+    it("keeps the counts right while it adds, swaps and drops links", () => {
+      const { tag } = seed();
+      relink(1, "tags", [tag("a"), tag("b")]);
+      relink(2, "tags", [tag("a")]);
+      relink(3, "tags", [tag("a")]);
+      expect(stats()).toBe("a=3,b=1,c=0\n1=2,2=3,3=3");
+      // Swap b for c on #1: a is untouched, c gains a title, and b — which lost
+      // its last one — is reaped by the deferred orphan sweep at commit.
+      relink(1, "tags", [tag("a"), tag("c")]);
+      expect(stats()).toBe("a=3,c=1\n1=2,2=3,3=3");
+      // No tags at all: the title has no average, the shared tag one title fewer.
+      relink(1, "tags", []);
+      expect(stats()).toBe("a=2\n1=NULL,2=2,3=2");
+    });
+
+    it("rewrites no title when a re-scrape brings the same links", () => {
+      const { tag } = seed();
+      relink(1, "tags", [tag("a"), tag("b")]);
+      relink(2, "tags", [tag("a")]);
+      relink(3, "tags", [tag("a")]);
+      const before = versions();
+      const counts = stats();
+      // Same set, another order, a duplicate: nothing changes, nothing is rewritten.
+      relink(1, "tags", [tag("b"), tag("a"), tag("b")]);
+      expect(versions()).toBe(before);
+      expect(stats()).toBe(counts);
+      expect(query("SELECT count(*) FROM titlestotags WHERE user_id = 'u'")).toBe("4");
+    });
+
+    it("points the other kinds at their ids too, and the orphan sweep still reaps a dropped entity", () => {
+      const { artist } = seed();
+      relink(1, "artists", [artist("x"), artist("y")]);
+      relink(1, "artists", [artist("y")]);
+      expect(query("SELECT string_agg(artist_name, ',' ORDER BY artist_name) FROM artists WHERE user_id = 'u'")).toBe("y");
+      expect(query("SELECT count(*) FROM titlestoartists WHERE user_id = 'u' AND hashtag = 1")).toBe("1");
     });
   });
 });

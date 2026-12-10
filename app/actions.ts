@@ -16,6 +16,25 @@ import { dbTitleToItem } from "../lib/mappers";
 import type { Item } from "../lib/data";
 import type { ScrapeResult } from "../lib/scrape-payload";
 import { UsageLimitError } from "../lib/usage-limits";
+import { MAX_COMMIT_BATCH } from "../lib/commit-batch";
+
+// Every write that adds, changes or removes titles invalidates the same reads,
+// so they all end here and a new write path cannot forget one. updateTag gives
+// read-your-writes semantics (it is only allowed in Server Actions); each call
+// also makes Next re-render the calling page, which is why a batch save
+// invalidates once at the end rather than once per title.
+function invalidateTitles(userId: string, hashtags: readonly number[]) {
+  updateTag(titlesListTag(userId));
+  for (const hashtag of hashtags) {
+    updateTag(titleTag(userId, hashtag));
+    updateTag(similarTag(userId, hashtag));
+  }
+  // Broad tag: cached similar-<other> lists of NEIGHBOR titles (tag overlap)
+  // reference these titles too and would otherwise go stale forever.
+  updateTag(similarAnyTag(userId));
+  updateTag(datasetTag(userId));
+  updateTag(statsTag(userId));
+}
 
 // Persist a scraped payload and invalidate caches with read-your-writes
 // semantics (updateTag is only allowed in Server Actions, not Route Handlers).
@@ -44,29 +63,54 @@ export async function commitScrapedAction(scraped: ScrapeResult, alterName?: str
   const { hashtag } = saved;
   const name = alterName?.trim();
   if (name) await updateAlterName(userId, hashtag, name);
-  updateTag(titlesListTag(userId));
-  updateTag(datasetTag(userId));
-  updateTag(statsTag(userId));
-  updateTag(titleTag(userId, hashtag));
-  updateTag(similarTag(userId, hashtag));
-  // Broad tag: cached similar-<other> lists of NEIGHBOR titles (tag overlap)
-  // reference this title too and would otherwise go stale forever.
-  updateTag(similarAnyTag(userId));
+  invalidateTitles(userId, [hashtag]);
   // `saved` predates the alterName write, so patch the mapped item rather than
   // re-reading the row with all its relations.
   const item = dbTitleToItem(saved);
   return name ? { ...item, alterName: name } : item;
 }
 
+export type CommitOutcome = { item: Item } | { error: string };
+
+// What a failed save in a batch says. Quota and payload errors are about the
+// user's own input and safe to show; anything else is logged here and reported
+// generically (production would redact a thrown one anyway).
+function commitError(error: unknown): string {
+  if (error instanceof UsageLimitError) return error.message;
+  if (error instanceof Error && error.name === "ValidationError") return error.message;
+  console.error("commit failed:", error);
+  return "save failed";
+}
+
+// The add list's save: several scraped payloads in one round trip (batches cut
+// by lib/commit-batch.ts). Titles are written strictly one after another — the
+// serialized-write contract — and one failing title does not stop the rest.
+// Invalidation runs once for the whole batch, so the page re-renders once.
+// Outcomes come back in payload order.
+export async function commitScrapedBatchAction(payloads: ScrapeResult[]): Promise<CommitOutcome[]> {
+  const userId = await requireUserId();
+  if (!Array.isArray(payloads) || payloads.length > MAX_COMMIT_BATCH) {
+    throw new Error(`Save at most ${MAX_COMMIT_BATCH} titles at a time`);
+  }
+  const outcomes: CommitOutcome[] = [];
+  const saved: number[] = [];
+  for (const payload of payloads) {
+    try {
+      const row = await upsertScrapedTitle(userId, payload);
+      saved.push(row.hashtag);
+      outcomes.push({ item: dbTitleToItem(row) });
+    } catch (error) {
+      outcomes.push({ error: commitError(error) });
+    }
+  }
+  if (saved.length > 0) invalidateTitles(userId, saved);
+  return outcomes;
+}
+
 export async function deleteTitleAction(hashtag: number) {
   const userId = await requireUserId();
   await deleteTitle(userId, hashtag);
-  updateTag(titlesListTag(userId));
-  updateTag(titleTag(userId, hashtag));
-  updateTag(similarTag(userId, hashtag));
-  updateTag(similarAnyTag(userId)); // neighbors' similar lists may include the deleted title
-  updateTag(datasetTag(userId));
-  updateTag(statsTag(userId));
+  invalidateTitles(userId, [hashtag]);
 }
 
 export async function markReadAction(hashtag: number) {
@@ -116,7 +160,8 @@ export async function getTagAffinityAction(params: TagAffinityParams) {
 }
 
 // One title's inferred tags, for the detail view. Reads the same cached index
-// the query path filters through, so an open modal costs no extra database work.
+// the query path filters through: on a cache hit an open modal costs no database
+// work; the first open after a write rebuilds the index for the whole collection.
 export async function getGhostTagsAction(hashtag: number) {
   const userId = await requireUserId();
   return getGhostTagsFor(userId, hashtag);
@@ -176,15 +221,6 @@ export async function getSwipeCardsAction(hashtags: number[]): Promise<Item[]> {
 export async function deleteTitlesAction(hashtags: number[]): Promise<number[]> {
   const userId = await requireUserId();
   const deleted = await deleteTitles(userId, hashtags);
-  if (deleted.length > 0) {
-    updateTag(titlesListTag(userId));
-    for (const hashtag of deleted) {
-      updateTag(titleTag(userId, hashtag));
-      updateTag(similarTag(userId, hashtag));
-    }
-    updateTag(similarAnyTag(userId)); // neighbours' similar lists include the deleted titles
-    updateTag(datasetTag(userId));
-    updateTag(statsTag(userId));
-  }
+  if (deleted.length > 0) invalidateTitles(userId, deleted);
   return deleted;
 }

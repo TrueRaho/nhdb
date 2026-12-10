@@ -17,7 +17,7 @@ const { findMany, count, queryRaw, db, transaction } = vi.hoisted(() => {
     createMany: reply({ count: 0 }),
   });
   const db = {
-    $executeRaw: vi.fn(async () => 1),
+    $executeRaw: vi.fn<(q: RawQuery) => Promise<number>>(async () => 1),
     title: {
       findMany, count,
       findUnique: reply<unknown>(null),
@@ -62,6 +62,10 @@ async function whereFor(params: QueryParams) {
 }
 
 const tag = (name: unknown) => ({ tags: { some: { tag: { tagName: name } } } });
+
+// The relink statements upsertScrapedTitle ran against one join table.
+const relinkStatements = (table: string) =>
+  db.$executeRaw.mock.calls.map(([q]) => q).filter((q) => new RegExp(`(FROM|INTO) ${table}\\b`).test(q.strings.join("")));
 
 // A four-title collection, all by one artist. #1 carries only `x`; #2–#4 carry
 // `x`, `y` and `z`. So `y` and `z` are on 3 of #1's 3 peers and nothing else in
@@ -368,6 +372,32 @@ describe("collection ownership", () => {
     for (const [args] of findMany.mock.calls) expect(args.where).toMatchObject({ userId: USER });
   });
 
+  it("orders by tag count from this collection's links only, ties and untagged titles included", async () => {
+    // #3 is untagged (no count row); #1 and #4 tie, so the hashtag (desc)
+    // decides — the same order the old Prisma `_count` sort produced.
+    findMany.mockImplementation(async ({ where }) =>
+      (where as { hashtag?: { in: number[] } }).hashtag
+        ? (where as { hashtag: { in: number[] } }).hashtag.in.map((hashtag) => ({ hashtag }))
+        : [1, 2, 3, 4].map((hashtag) => ({ hashtag })));
+    queryRaw.mockImplementation(async () => [
+      { hashtag: 1, n: 2 }, { hashtag: 2, n: 5 }, { hashtag: 4, n: 2 },
+    ]);
+
+    const desc = await queryTitles(USER, { sortField: "tag-count", sortDir: "desc" });
+    expect(desc.items.map((t) => t.hashtag)).toEqual([2, 4, 1, 3]);
+    expect(desc.total).toBe(4);
+    const asc = await queryTitles(USER, { sortField: "tag-count", sortDir: "asc", limit: 2, offset: 1 });
+    expect(asc.items.map((t) => t.hashtag)).toEqual([4, 1]);
+
+    const counts = queryRaw.mock.calls.map(([q]) => q);
+    expect(counts).toHaveLength(2);
+    for (const q of counts) {
+      expect(q.strings.join("?")).toMatch(/FROM titlestotags WHERE user_id = \? GROUP BY hashtag/);
+      expect(q.values).toEqual([USER]);
+    }
+    for (const [args] of findMany.mock.calls) expect(args.where).toMatchObject({ userId: USER });
+  });
+
   it("scopes existing-title checks and detail reads, including identical hashtags", async () => {
     await getTitlesByHashtags(USER, [42]);
     expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { userId: USER, hashtag: { in: [42] } } }));
@@ -432,13 +462,17 @@ describe("collection ownership", () => {
       "pages = COALESCE(NULLIF(EXCLUDED.pages, 0), titles.pages)",
       "uploaded_at = COALESCE(EXCLUDED.uploaded_at, titles.uploaded_at)",
     ]) expect(title.strings.join("?")).toContain(kept);
-    for (const model of [db.titleArtist, db.titleGroup, db.titleCharacter, db.titleParody, db.titleTag]) {
-      expect(model.deleteMany).toHaveBeenCalledWith({ where: { userId: USER, hashtag: 42 } });
-      expect(model.createMany).toHaveBeenCalledWith({
-        data: [expect.objectContaining({ userId: USER, hashtag: 42 })],
-        skipDuplicates: true,
-      });
+    // Each kind is pointed at exactly its ids: the gone links deleted, the new
+    // ones inserted, an unchanged one left alone (run for real in prisma/migration.test.ts).
+    for (const table of ["titlestoartists", "titlestogroups", "titlestocharacters", "titlestoparodies", "titlestotags"]) {
+      const [drop, add] = relinkStatements(table);
+      expect(drop.strings.join("?")).toMatch(new RegExp(`DELETE FROM ${table} WHERE user_id = \\? AND hashtag = \\? AND id_\\w+ NOT IN \\(\\?\\)`));
+      expect(drop.values).toEqual([USER, 42, 7]);
+      expect(add.strings.join("?")).toMatch(/ON CONFLICT DO NOTHING/);
+      expect(add.values).toEqual([USER, 42, 7]);
     }
+    // Never the whole title's links: that rewrote every title sharing a tag.
+    expect(db.titleTag.deleteMany).not.toHaveBeenCalled();
     expect(db.title.findUniqueOrThrow).toHaveBeenCalledWith(expect.objectContaining({
       where: { userId_hashtag: { userId: USER, hashtag: 42 } },
     }));
@@ -465,10 +499,12 @@ describe("collection ownership", () => {
       scrape.title_name, "https://s5.3hentai.net/d612345/cover.jpg", 20, null,
       USER, "3hentai.net", "612345", USER, 5000,
     ]);
-    expect(db.titleTag.createMany).toHaveBeenCalledWith({
-      data: [{ userId: USER, hashtag: 1_000_000_005, idTag: 7 }],
-      skipDuplicates: true,
-    });
+    expect(relinkStatements("titlestotags")[1].values).toEqual([USER, 1_000_000_005, 7]);
+    // A kind the page did not list loses all its links on this title.
+    const [dropArtists] = relinkStatements("titlestoartists");
+    expect(dropArtists.strings.join("?")).not.toContain("NOT IN");
+    expect(dropArtists.values).toEqual([USER, 1_000_000_005]);
+    expect(relinkStatements("titlestoartists")).toHaveLength(1);
   });
 
   it("files a legacy site's title under its legacy key, at its canonical page", async () => {
@@ -680,7 +716,7 @@ describe("shared write quotas", () => {
     queryRaw.mockResolvedValue([]);
     await expect(upsertScrapedTitle(USER, scrape)).rejects.toThrow("Title limit reached (5000)");
     expect(queryRaw).toHaveBeenCalledOnce();
-    expect(db.titleTag.createMany).not.toHaveBeenCalled();
+    expect(relinkStatements("titlestotags")).toEqual([]);
   });
 
   it("a new-title budget denial throws inside the title transaction before creating entities", async () => {
@@ -690,7 +726,7 @@ describe("shared write quotas", () => {
       new UsageLimitError("New-title limit reached (240/hour). Try again later.", 200),
     );
     expect(queryRaw).toHaveBeenCalledTimes(3);
-    expect(db.titleTag.createMany).not.toHaveBeenCalled();
+    expect(relinkStatements("titlestotags")).toEqual([]);
   });
 
   it("dedupes a repeat read without changing its budget, log or read counter", async () => {
