@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { saveApiKeyAction } from "@/app/account/actions";
 import { API_KEY_SETTINGS_URL } from "@/lib/api-key";
 import { cn } from "@/lib/utils";
-import { FieldBlock, inputClass } from "./ScraperSettings";
+import { FieldBlock, inputClass } from "./FieldBlock";
 
 const FOCUS_RING = "outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent focus-visible:ring-offset-2 focus-visible:ring-offset-nh-bg";
 const GHOST = cn("font-mono text-[11px] text-nh-text-2 hover:bg-nh-pill hover:text-nh-text-1", FOCUS_RING);

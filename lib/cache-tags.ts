@@ -36,3 +36,6 @@ export const similarTag = (userId: string, hashtag: number) => `similar:${userId
  * stay stale forever.
  */
 export const similarAnyTag = (userId: string) => `similar:${userId}`;
+
+/** getFavoriteKeys: which names the gallery's stars show as favourites. */
+export const favoritesTag = (userId: string) => `favorites:${userId}`;

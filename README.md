@@ -33,6 +33,23 @@ groups, parodies and characters from every site are folded into one lowercase
 vocabulary, so filters, stats, related tags and ghost tags work across sites.
 See `SCRAPER.md` for how a page is read.
 
+## Favorites
+
+Follow artists, groups, parodies, characters and tags with the star (header →
+`/favorites`). There are two ways to add one, and neither needs a list of sites:
+
+- **Star a chip** in a title's details. The favourite keeps the page the scraper
+  stored for that name on the title's site.
+- **Paste a link** to its page from any site on `/favorites`. The kind and name
+  are read from the address (`/artist/<name>/`, `/tag/female:<name>`,
+  `?tag=<name>`…), the same way the scraper reads a title page's links. If a
+  link does not say what it is, pick the kind and type the name.
+
+A favourite is a name, so its pages from different sites gather on one row, one
+page per site. "N titles in your collection" opens the gallery filtered to that
+name. Favourites are per account (at most 1000), deleted with the account, and
+not part of the JSON export.
+
 ## Scraper
 
 The database is shared; the scraper is not. Every account runs its own and

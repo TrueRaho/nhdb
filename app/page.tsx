@@ -5,6 +5,7 @@ import { SpeedInsights } from "@vercel/speed-insights/next";
 import { Analytics } from "@vercel/analytics/next";
 import NhdbApp from "../components/NhdbApp";
 import { queryTitles, getDataset } from "../lib/titles";
+import { getFavoriteKeys } from "../lib/favorites";
 import { dbTitleToItem } from "../lib/mappers";
 
 const PAGE_SIZE = 60;
@@ -12,9 +13,10 @@ const PAGE_SIZE = 60;
 async function CollectionLoader() {
   const userId = await requireUserIdOrRedirect();
   const user = await getSessionUser();
-  const [query, dataset] = await Promise.all([
+  const [query, dataset, favoriteKeys] = await Promise.all([
     queryTitles(userId, { limit: PAGE_SIZE, offset: 0, sortField: "added-at", sortDir: "desc" }),
     getDataset(userId),
+    getFavoriteKeys(userId),
   ]);
   const items = query.items.map(dbTitleToItem);
   return (
@@ -27,6 +29,7 @@ async function CollectionLoader() {
       initialTotal={query.total}
       dataset={dataset}
       pageSize={PAGE_SIZE}
+      favoriteKeys={favoriteKeys}
     />
     </>
   );

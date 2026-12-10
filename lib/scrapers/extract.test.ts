@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseScrapePayload } from "../scrape-payload";
 import { refFromUrl } from "../sources";
 import { absoluteUrl, clip, decodeEntities, EntityBag, isoDay, isoDayFromUnix, parseCount, prettyTitle } from "./common";
-import { concreteDay, readPage, type ExtractedTitle, type PageReading } from "./extract";
+import { concreteDay, readEntityLink, readPage, type ExtractedTitle, type PageReading } from "./extract";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
@@ -1474,5 +1474,41 @@ describe("readPage: hostile titles", () => {
     const started = performance.now();
     readPage(html, "https://site.example/g/123/");
     expect(performance.now() - started).toBeLessThan(3_000);
+  });
+});
+
+describe("readEntityLink", () => {
+  const read = (href: string) => readEntityLink(new URL(href));
+
+  it("reads an entity page's kind from its path words and its name from the slug", () => {
+    expect(read("https://some-gallery.net/artist/quill-hoza/")).toEqual({ kind: "artists", name: "quill hoza" });
+    expect(read("https://some-gallery.net/group/quill_mbrt")).toEqual({ kind: "groups", name: "quill mbrt" });
+    expect(read("https://some-gallery.net/parody/paper-lantern.html")).toEqual({ kind: "parodies", name: "paper lantern" });
+    expect(read("https://some-gallery.net/characters/penxoqa/")).toEqual({ kind: "characters", name: "penxoqa" });
+    expect(read("https://some-gallery.net/tag/full-color/")).toEqual({ kind: "tags", name: "full color" });
+  });
+
+  it("lets a namespace in the value decide, as on a title page", () => {
+    expect(read("https://another-gallery.org/tag/artist:quill+hoza")).toEqual({ kind: "artists", name: "quill hoza" });
+    expect(read("https://another-gallery.org/tag/female:big+breasts")).toEqual({ kind: "tags", name: "big breasts" });
+  });
+
+  it("reads query-shaped taxonomies", () => {
+    expect(read("https://some-gallery.net/search?tag=Glasses")).toEqual({ kind: "tags", name: "glasses" });
+    expect(read("https://some-gallery.net/?artist=Quill%20Hoza")).toEqual({ kind: "artists", name: "quill hoza" });
+  });
+
+  it("knows the kind but not the name when the slug is only a number", () => {
+    expect(read("https://some-gallery.net/artist/48213/")).toEqual({ kind: "artists", name: "" });
+  });
+
+  it("is not an entity's page: titles, languages, listings, pagination", () => {
+    for (const href of [
+      "https://some-gallery.net/g/4242/",
+      "https://some-gallery.net/language/english/",
+      "https://some-gallery.net/tags/",
+      "https://some-gallery.net/page/2",
+      "https://some-gallery.net/",
+    ]) expect(read(href), href).toBeNull();
   });
 });

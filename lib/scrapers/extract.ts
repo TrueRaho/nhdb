@@ -25,7 +25,7 @@
 
 import * as cheerio from "cheerio";
 import { contains, type CheerioAPI } from "cheerio";
-import { cleanText, ENTITY_KINDS, type EntityKind } from "../scrape-payload";
+import { cleanText, ENTITY_KINDS, normalizeEntityName, type EntityKind } from "../scrape-payload";
 import { galleryIdOf, isSameSite, parseWebUrl } from "../sources";
 import { absoluteUrl, clip, decodeEntities, EntityBag, isoDay, isoDayFromUnix, parseCount, prettyTitle } from "./common";
 
@@ -573,6 +573,34 @@ function pathMeaning(url: URL): { meaning: Meaning; value: string } | null {
     }
   }
   return found;
+}
+
+/**
+ * What a link to one entity's page names, read the way a title page's links
+ * are: a namespace in the value ("/tag/artist:quill+hoza") before the path's
+ * words ("/artist/quill-hoza/", "?tag=glasses"). For a favourite pasted as a
+ * link, so it knows no site either.
+ *
+ * `name` is the slug made readable ("quill-hoza" → "quill hoza") and folded
+ * like stored names; "" when the slug is only a number, which names nothing a
+ * person would recognise. Null when the link is not an entity's page.
+ */
+export function readEntityLink(url: URL): { kind: EntityKind; name: string } | null {
+  if (galleryIdOf(url)) return null;
+  const path = pathMeaning(url);
+  if (!path) return null;
+  let meaning: Meaning = path.meaning;
+  let raw = path.value.replace(/\.(?:html?|php)$/i, "").replace(/\+/g, " ");
+  const ns = namespaced(raw);
+  if (ns && WORDS[ns[0]]) {
+    meaning = WORDS[ns[0]];
+    raw = ns[1];
+  }
+  if (!(ENTITY_KINDS as readonly string[]).includes(meaning)) return null;
+  const kind = meaning as EntityKind;
+  const readable = raw.replace(/[-_]+/g, " ");
+  const name = normalizeEntityName(cleanName(readable, kind)[0] ?? "");
+  return { kind, name: /^[\d\s]*$/.test(name) ? "" : name };
 }
 
 const COUNT = /^[(\[]?\s*\d[\d,.]*\s*[kKmM]?\s*[)\]]?$/;

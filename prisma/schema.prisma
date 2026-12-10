@@ -251,3 +251,17 @@ model ApiKey {
   @@id([userId, source])
   @@map("api_keys")
 }
+
+// A user's favourite artists, groups, tags, parodies and characters (migration
+// 9d_favorites). Keyed by name so a favourite outlives the entity row the
+// orphan triggers delete; links are pages for it on any site, one per site.
+model Favorite {
+  userId    String   @map("user_id") @db.VarChar(64)
+  kind      String   @db.VarChar(16)
+  name      String   @db.VarChar(255)
+  links     String[] @default([])
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@id([userId, kind, name])
+  @@map("favorites")
+}

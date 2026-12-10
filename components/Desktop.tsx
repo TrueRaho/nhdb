@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { BarChart3, ChevronDown, ChevronRight, Layers, LayoutGrid, Plus, Search } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronRight, Layers, LayoutGrid, Plus, Search, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -34,6 +34,7 @@ import { RelatedTags } from "./RelatedTags";
 import { GhostTagsToggle } from "./GhostTags";
 import { ON_OFF, Segmented, SegmentedToggle } from "./Primitives";
 import type { Item } from "../lib/data";
+import type { FavoriteKind } from "../lib/favorite";
 import type { SortField, MatchMode } from "../lib/titles";
 import { READ_OPTIONS, SORT_DIRECTIONS, SORT_FIELDS, MatchToggle, OptionSortToggle, sortOptions, defaultFilters, type Filters, type Dataset, type MatchCategory, type OptionSort } from "./HeaderFilter";
 
@@ -42,6 +43,7 @@ export function NhdbDesktop({
   search, setSearch, filters, setFilters,
   detailItem, setDetailItem, addOpen, setAddOpen,
   view, setView, onTagClick, onChipClick, onDelete, onRead, onAlterName, onRefresh,
+  favorites, onFavorite,
   recentAdds, density, onAddItems, loading, onLoadMore, queryError,
 }: {
   items: Item[]; total: number; totalEver: number; dataset: Dataset;
@@ -57,6 +59,8 @@ export function NhdbDesktop({
   onRead: () => void;
   onAlterName: (value: string) => void;
   onRefresh: () => Promise<void>;
+  favorites: ReadonlySet<string>;
+  onFavorite: (kind: FavoriteKind, name: string, on: boolean) => void;
   recentAdds: Item[]; density: "comfortable" | "compact";
   onAddItems: (items: Item[]) => void;
   loading: boolean; onLoadMore: () => void;
@@ -105,6 +109,8 @@ export function NhdbDesktop({
               onOpen={setDetailItem}
               onAlterName={onAlterName}
               onRefresh={onRefresh}
+              favorites={favorites}
+              onFavorite={onFavorite}
               embedded
             />
           )}
@@ -187,6 +193,17 @@ function DesktopHeader({ search, setSearch, onAdd, view, setView }: {
         />
         <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[9.5px] text-nh-text-3 px-1.5 py-0.5 rounded-sm bg-nh-pill border border-nh-border">⌘K</kbd>
       </div>
+
+      {/* Favourite artists, tags… with their pages on any site (/favorites). */}
+      <Link
+        href="/favorites"
+        prefetch={false}
+        className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-nh-border bg-nh-input px-3 font-display text-xs font-bold text-nh-text-2 hover:text-nh-text-1"
+        style={{ letterSpacing: "-0.01em" }}
+      >
+        <Star className="size-3.5" />
+        favorites
+      </Link>
 
       {/* The swipe deck (/swipe): the titles still without a name, one cover at a time. */}
       <Link
