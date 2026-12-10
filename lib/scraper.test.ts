@@ -37,21 +37,23 @@ vi.mock("./scrapers/extract", async (importOriginal) => {
   return { ...actual, readPage: vi.fn(actual.readPage) };
 });
 
-import { closeScraper, looksLikeChallenge, scrapeTitle, ScrapeError } from "./scraper";
+import { API_USER_AGENT, closeScraper, looksLikeChallenge, scrapeTitle, ScrapeError } from "./scraper";
 import { readPage } from "./scrapers/extract";
 
-function answer(body: string, { status = 200, url, location }: { status?: number; url?: string; location?: string } = {}) {
-  return { status, url: url ?? "", headers: new Headers(location ? { location } : {}), text: async () => body };
+function answer(body: string, { status = 200, url, location, headers }: {
+  status?: number; url?: string; location?: string; headers?: Record<string, string>;
+} = {}) {
+  return { status, url: url ?? "", headers: new Headers({ ...headers, ...(location ? { location } : {}) }), text: async () => body };
 }
 const redirect = (location: string, status = 302) => answer("", { status, location });
 
 /** Serve these pages by address; anything else is a 404. */
-function site(pages: Record<string, string | { body: string; status?: number } | { redirect: string }>) {
+function site(pages: Record<string, string | { body: string; status?: number; headers?: Record<string, string> } | { redirect: string }>) {
   fetchMock.mockImplementation(async (url: string) => {
     const page = pages[url];
     if (page === undefined) return answer("", { status: 404, url });
     if (typeof page === "string") return answer(page, { url });
-    return "redirect" in page ? redirect(page.redirect) : answer(page.body, { status: page.status, url });
+    return "redirect" in page ? redirect(page.redirect) : answer(page.body, { status: page.status, url, headers: page.headers });
   });
 }
 
@@ -104,6 +106,10 @@ const warningPage = (to: string) => `<!doctype html><html><head><title>Some Titl
 
 const HENTAIFOX = galleryPage();
 const SITE = "https://doujin-site.com";
+
+// nhentai is asked through its official API first (lib/scraper.ts
+// OFFICIAL_APIS); these are the requests for pages.
+const pageCalls = () => fetchMock.mock.calls.map((c) => c[0] as string).filter((url) => !url.includes("/api/"));
 
 beforeEach(() => {
   fetchMock.mockReset();
@@ -239,8 +245,7 @@ describe("scrapeTitle: what is fetched", () => {
   it("fetches a legacy site's canonical page, not the pasted reader page", async () => {
     fetchMock.mockResolvedValue(answer(HENTAIFOX));
     const { scraped, via } = await scrapeTitle("https://nhentai.net/g/177013/5/?utm_source=x#top");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("https://nhentai.net/g/177013/");
+    expect(pageCalls()).toEqual(["https://nhentai.net/g/177013/"]);
     expect(via).toBe("impit");
     expect(scraped).toMatchObject({
       source: "nhentai", source_id: "177013", url: "https://nhentai.net/g/177013/", title_name: "Title", pages: 24,
@@ -261,7 +266,7 @@ describe("scrapeTitle: what is fetched", () => {
     await scrapeTitle("177013");
     await scrapeTitle("hitomi:1234567");
     await scrapeTitle("pururin:88048");
-    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+    expect(pageCalls()).toEqual([
       "https://nhentai.net/g/177013/",
       "https://hitomi.la/galleries/1234567.html",
       "https://pururin.me/gallery/88048/x",
@@ -632,5 +637,164 @@ describe("looksLikeChallenge", () => {
     // phrases must not flag a real page.
     const page = HENTAIFOX + " ".repeat(5000) + "just a moment";
     expect(looksLikeChallenge(page)).toBe(false);
+  });
+});
+
+describe("scrapeTitle: nhentai's official API, then the page's data, then the browser's gate", () => {
+  const GATE_URL = "https://nhentai.net/g/612904/";
+  const API_URL = "https://nhentai.net/api/v2/galleries/612904";
+  const CDN_URL = "https://nhentai.net/api/v2/cdn";
+  const GATE = fixture("nhentai-age-gate.html");
+  // The same gallery object the fixture page embeds, as the API answers it.
+  const apiAnswer = () => {
+    const wrapper = GATE.match(/data-url="\/api\/v2\/galleries\/612904[^"]*">([^<]*)<\/script>/)![1];
+    return (JSON.parse(wrapper) as { body: string }).body;
+  };
+  const CDN = JSON.stringify({ image_servers: ["https://i1.nhentai.net"], thumb_servers: ["https://t1.nhentai.net", "https://t2.nhentai.net"] });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await closeScraper();
+  });
+
+  it("reads the title from the official API, with the cover on its thumbnail server", async () => {
+    site({ [API_URL]: apiAnswer(), [CDN_URL]: CDN });
+    const { scraped, via } = await scrapeTitle(GATE_URL);
+    expect(via).toBe("impit");
+    expect(pageCalls()).toEqual([]);
+    expect(scraped).toMatchObject({
+      source: "nhentai", source_id: "612904", url: GATE_URL, title_name: "Paper Lantern Uwqmte",
+      pages: 31, uploaded_at: "2023-11-14", image_link: "https://t1.nhentai.net/galleries/9031577/cover.jpg",
+    });
+    expect(scraped.tags.map((t) => t.name)).toEqual(["full color", "glasses", "ponytail", "kimono"]);
+    expect(scraped.artists).toEqual([{ name: "quill hoza", link: "https://nhentai.net/artist/quill-hoza/", total_works: 85 }]);
+    expect(scraped.characters.map((c) => c.name)).toEqual(["penxoqa", "penzurt"]);
+  });
+
+  // What each request carried, by address.
+  const sent = () => new Map(fetchMock.mock.calls.map(([url, init]) => [
+    String(url), (init as { headers: Record<string, string> }).headers,
+  ]));
+
+  it("sends this host's key to the gallery API only, with a descriptive User-Agent", async () => {
+    vi.stubEnv("NHENTAI_API_KEY", "k-12345678");
+    site({ [API_URL]: apiAnswer(), [CDN_URL]: CDN });
+    await scrapeTitle(GATE_URL);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(url).toMatch(/\/api\/v2\//);
+      expect(init).toMatchObject({ redirect: "manual", headers: { "User-Agent": API_USER_AGENT } });
+    }
+    expect(sent().get(API_URL)?.Authorization).toBe("Key k-12345678");
+    // The server list is public: no key goes with it.
+    expect(sent().get(CDN_URL)?.Authorization).toBeUndefined();
+  });
+
+  it("prefers the user's key from /account to this host's own", async () => {
+    vi.stubEnv("NHENTAI_API_KEY", "k-12345678");
+    site({ [API_URL]: apiAnswer(), [CDN_URL]: CDN });
+    await scrapeTitle(GATE_URL, { apiKey: "user-key-0001" });
+    expect(sent().get(API_URL)?.Authorization).toBe("Key user-key-0001");
+  });
+
+  it("asks anonymously when no key is set, and ignores one that could not be a key", async () => {
+    vi.stubEnv("NHENTAI_API_KEY", "two words");
+    site({ [API_URL]: apiAnswer(), [CDN_URL]: CDN });
+    await scrapeTitle(GATE_URL, { apiKey: "short" });
+    expect(sent().get(API_URL)?.Authorization).toBeUndefined();
+  });
+
+  it("never sends a key with a page, or to another site", async () => {
+    site({ [API_URL]: { body: "{}", status: 503 }, [CDN_URL]: CDN, [GATE_URL]: GATE });
+    await scrapeTitle(GATE_URL, { apiKey: "user-key-0001" });
+    expect(sent().get(GATE_URL)?.Authorization).toBeUndefined();
+    expect(sent().get(GATE_URL)?.["User-Agent"]).toBeUndefined();
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValue(answer(HENTAIFOX));
+    await scrapeTitle("hentaifox:42", { apiKey: "user-key-0001" });
+    expect([...sent().values()].some((h) => h?.Authorization)).toBe(false);
+  });
+
+  it("backs off the API after a 429 for as long as Retry-After says, reading pages meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      site({ [API_URL]: { body: "{}", status: 429, headers: { "Retry-After": "30" } }, [CDN_URL]: CDN, [GATE_URL]: GATE });
+      await scrapeTitle(GATE_URL);
+      await scrapeTitle(GATE_URL);
+      const apiCalls = () => fetchMock.mock.calls.filter(([url]) => String(url) === API_URL).length;
+      expect(apiCalls()).toBe(1);
+      expect(pageCalls()).toEqual([GATE_URL, GATE_URL]);
+      vi.setSystemTime(Date.now() + 31_000);
+      site({ [API_URL]: apiAnswer(), [CDN_URL]: CDN });
+      await scrapeTitle(GATE_URL);
+      expect(apiCalls()).toBe(2);
+      expect(pageCalls()).toEqual([GATE_URL, GATE_URL]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the page's embedded data when the API is rate-limited", async () => {
+    site({ [API_URL]: { body: '{"error":"Too Many Requests"}', status: 429 }, [CDN_URL]: CDN, [GATE_URL]: GATE });
+    const { scraped, via } = await scrapeTitle(GATE_URL);
+    expect(via).toBe("impit");
+    expect(pageCalls()).toEqual([GATE_URL]);
+    expect(scraped).toMatchObject({ title_name: "Paper Lantern Uwqmte", pages: 31, image_link: "https://t1.nhentai.net/galleries/9031577/cover.jpg" });
+  });
+
+  it("never takes another gallery's answer from the API for this one", async () => {
+    const other = JSON.parse(apiAnswer()) as { id: number };
+    other.id = 598811;
+    site({ [API_URL]: JSON.stringify(other), [CDN_URL]: CDN, [GATE_URL]: GATE });
+    const { scraped } = await scrapeTitle(GATE_URL);
+    expect(pageCalls()).toEqual([GATE_URL]);
+    expect(scraped.source_id).toBe("612904");
+  });
+
+  it("answers a date-of-birth gate in the browser when neither the API nor the page's data says enough", async () => {
+    const bare = GATE.replace(/<script type="application\/json"[\s\S]*?<\/script>/g, "");
+    site({ [GATE_URL]: bare });
+    const filled: Record<string, string> = {};
+    let submitted = false;
+    launch.mockImplementation(async () => ({
+      on: vi.fn(),
+      isConnected: () => true,
+      close: vi.fn(async () => {}),
+      newContext: async () => ({
+        route: async () => {},
+        newPage: async () => {
+          const field = (selector: string) => {
+            const token = selector.match(/autocomplete~="([^"]+)"/)?.[1] ?? "";
+            const present = !submitted && ["bday-year", "bday-month", "bday-day"].includes(token);
+            return {
+              count: async () => (present ? 1 : 0),
+              fill: async (value: string) => { filled[token] = value; },
+              getAttribute: async () => "text",
+              evaluate: async () => { submitted = true; return true; },
+            };
+          };
+          return {
+            goto: async () => ({ status: () => 200 }),
+            url: () => GATE_URL,
+            title: async () => (submitted ? "Paper Lantern Uwqmte" : ""),
+            content: async () => (submitted ? galleryPage("Paper Lantern Uwqmte") : bare),
+            waitForLoadState: async () => {},
+            locator: (selector: string) => ({ first: () => field(selector) }),
+            close: async () => {},
+          };
+        },
+      }),
+    }));
+    const { scraped, via } = await scrapeTitle(GATE_URL);
+    expect(via).toBe("fallback");
+    expect(filled).toEqual({ "bday-year": "1990", "bday-month": "01", "bday-day": "01" });
+    expect(scraped.title_name).toBe("Paper Lantern Uwqmte");
+  });
+
+  it("keeps a browser that cannot start to one line in the error", async () => {
+    site({ [GATE_URL]: GATE.replace(/<script type="application\/json"[\s\S]*?<\/script>/g, "") });
+    launch.mockRejectedValue(new Error("browserType.launch: Executable doesn't exist at /x/chrome\n╔══════╗\n║ Looks like Playwright was just installed ║\n╚══════╝"));
+    const err = await scrapeTitle(GATE_URL).then(() => { throw new Error("expected a failure"); }, (e: Error) => e);
+    expect(err.message).toMatch(/Executable doesn't exist at \/x\/chrome$/);
+    expect(err.message).not.toContain("╔");
   });
 });

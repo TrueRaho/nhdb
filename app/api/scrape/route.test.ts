@@ -32,6 +32,11 @@ const { DEFAULT_HOSTS } = vi.hoisted(() => ({
 vi.mock("@/lib/scraper-endpoints", () => ({
   resolveScraperTargets: vi.fn(async () => DEFAULT_HOSTS),
 }));
+// The user's nhentai API key from /account lives in the database too. None
+// by default; the key cases below set one.
+vi.mock("@/lib/api-keys", () => ({
+  readApiKey: vi.fn(async () => null),
+}));
 // The DNS/address check has its own suite (lib/net-guard.test.ts); here it is
 // stubbed to pass so these cases exercise the routing, not the guard.
 vi.mock("@/lib/net-guard", () => ({
@@ -49,6 +54,7 @@ import { POST } from "./route";
 import { consumeScrapeBudget } from "@/lib/rate-limit";
 import { UsageLimitError } from "@/lib/usage-limits";
 import { resolveScraperTargets } from "@/lib/scraper-endpoints";
+import { readApiKey } from "@/lib/api-keys";
 import { assertReachableHost } from "@/lib/net-guard";
 import { requireUserId, UnauthorizedError } from "@/lib/session";
 import { revalidateTag } from "next/cache";
@@ -114,6 +120,7 @@ beforeEach(() => {
   // "no hosts" would otherwise leak into every later one, which then quietly
   // runs against the dev env hosts instead of the topology it describes.
   vi.mocked(resolveScraperTargets).mockReset().mockResolvedValue(DEFAULT_HOSTS);
+  vi.mocked(readApiKey).mockReset().mockResolvedValue(null);
   vi.stubEnv("SCRAPER_SERVICE_URL", "http://primary.test");
   vi.stubEnv("SCRAPER_SERVICE_URL_FALLBACK", "http://fallback.test");
   vi.stubEnv("SCRAPER_SECRET", "s3cret");
@@ -354,7 +361,9 @@ describe("POST /api/scrape — direct scrape (no proxy hosts)", () => {
     const res = await POST(req({ input: "177013", persist: false }));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ scraped: SCRAPED, via: "impit" });
-    expect(scrapeTitle).toHaveBeenCalledWith({ source: "nhentai", id: "177013", url: "https://nhentai.net/g/177013/" });
+    expect(scrapeTitle).toHaveBeenCalledWith(
+      { source: "nhentai", id: "177013", url: "https://nhentai.net/g/177013/" }, { apiKey: null },
+    );
   });
 
   it("hands the in-process scraper the parsed title, not the pasted text", async () => {
@@ -362,7 +371,7 @@ describe("POST /api/scrape — direct scrape (no proxy hosts)", () => {
     await POST(req({ input: "look https://www.some-gallery.net/g/4242/?utm_source=share#page-3", persist: false }));
     expect(scrapeTitle).toHaveBeenCalledExactlyOnceWith({
       source: "some-gallery.net", id: "4242", url: "https://www.some-gallery.net/g/4242/",
-    });
+    }, { apiKey: null });
   });
 
   it("maps ScrapeError codes to HTTP statuses", async () => {
@@ -746,5 +755,38 @@ describe("POST /api/scrape — only titles", () => {
     const tags = vi.mocked(revalidateTag).mock.calls.map((c) => c[0]);
     expect(tags).toContain("title:user-a:1000000003");
     expect(tags).toContain("similar:user-a:1000000003");
+  });
+
+  describe("the user's nhentai API key", () => {
+    it("goes to every host tried for an nhentai title, under the no-redirect rule", async () => {
+      vi.mocked(readApiKey).mockResolvedValueOnce("nh-key-0123");
+      const calls = stubHosts({ reject: true }, { status: 200, body: { scraped: SCRAPED, via: "impit" } });
+      const res = await POST(req({ input: "177013", persist: false }));
+      expect(res.status).toBe(200);
+      expect(readApiKey).toHaveBeenCalledExactlyOnceWith("user-a");
+      expect(calls.map((c) => JSON.parse(c.init.body as string))).toEqual([
+        { input: "177013", apiKey: "nh-key-0123" },
+        { input: "177013", apiKey: "nh-key-0123" },
+      ]);
+      expect(calls.every((c) => c.init.redirect === "error")).toBe(true);
+    });
+
+    it("is never read, let alone sent, for another site's title", async () => {
+      const calls = stubHosts({ status: 200, body: { scraped: ANY, via: "impit" } });
+      await POST(req({ input: "https://www.some-gallery.net/g/4242/", persist: false }));
+      expect(readApiKey).not.toHaveBeenCalled();
+      expect(JSON.parse(calls[0].init.body as string)).toEqual({ input: "https://www.some-gallery.net/g/4242/" });
+    });
+
+    it("goes to the in-process scraper in development", async () => {
+      vi.stubEnv("NODE_ENV", "development");
+      vi.stubEnv("SCRAPER_SERVICE_URL", "");
+      vi.stubEnv("SCRAPER_SERVICE_URL_FALLBACK", "");
+      vi.mocked(resolveScraperTargets).mockResolvedValue([]);
+      vi.mocked(readApiKey).mockResolvedValueOnce("nh-key-0123");
+      vi.mocked(scrapeTitle).mockResolvedValueOnce({ scraped: SCRAPED, via: "impit" });
+      await POST(req({ input: "177013", persist: false }));
+      expect(scrapeTitle).toHaveBeenCalledWith(expect.objectContaining({ id: "177013" }), { apiKey: "nh-key-0123" });
+    });
   });
 });

@@ -48,7 +48,7 @@ const FOCUS_RING = "outline-hidden focus-visible:ring-2 focus-visible:ring-nh-ac
 
 // 16px on phones (iOS zooms into smaller inputs on focus); the md: size must be
 // restated or the Input primitive's md:text-sm wins.
-const inputClass =
+export const inputClass =
   "h-10 rounded-lg border-nh-border bg-nh-input px-3 font-mono text-base text-nh-text-1 placeholder:text-nh-text-3 focus-visible:border-nh-accent focus-visible:ring-nh-accent/30 md:text-[13px]";
 
 export function ScraperSettings({
@@ -378,7 +378,7 @@ function ChainNode({ primary, dashed, tail, children }: { primary: boolean; dash
   );
 }
 
-function FieldBlock({ htmlFor, label, hint, className, children }: {
+export function FieldBlock({ htmlFor, label, hint, className, children }: {
   /** Omitted when the block shows a stored value rather than an input. */
   htmlFor?: string;
   label: string;

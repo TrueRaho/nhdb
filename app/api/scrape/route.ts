@@ -4,6 +4,8 @@ import { requireUserId, UnauthorizedError } from "@/lib/session";
 import { consumeScrapeBudget } from "@/lib/rate-limit";
 import { UsageLimitError } from "@/lib/usage-limits";
 import { resolveScraperTargets, type ScraperTarget } from "@/lib/scraper-endpoints";
+import { readApiKey } from "@/lib/api-keys";
+import { API_KEY_SOURCE } from "@/lib/api-key";
 import { assertReachableHost, UnsafeUrlError } from "@/lib/net-guard";
 import { fetchPublic } from "@/lib/public-fetch";
 import { readCapped } from "@/lib/read-capped";
@@ -55,7 +57,13 @@ function hostInput(ref: TitleRef): string {
 // about the input (404/400) — don't retry elsewhere. "unreachable" = network
 // error, timeout, HTML error page (tunnel down), or a non-input error — the
 // caller should fall through to the next host.
-async function callScraper(target: ScraperTarget, ref: TitleRef, timeoutMs: number): Promise<ScraperCall> {
+//
+// `apiKey` is the user's key for the title's site's official API, or null.
+// It goes only to the user's own hosts, under the same no-redirect rule as
+// their bearer token; a host from before keys ignores the field.
+async function callScraper(
+  target: ScraperTarget, ref: TitleRef, apiKey: string | null, timeoutMs: number,
+): Promise<ScraperCall> {
   const controller = new AbortController();
   const timedOut = new Promise<ScraperCall>((resolve) => {
     controller.signal.addEventListener("abort", () => resolve({
@@ -67,13 +75,15 @@ async function callScraper(target: ScraperTarget, ref: TitleRef, timeoutMs: numb
   try {
     // DNS itself is not abortable. Race the entire attempt, and check the signal
     // after DNS so a late lookup cannot start a fetch after this attempt ended.
-    return await Promise.race([readScraper(target, ref, controller.signal), timedOut]);
+    return await Promise.race([readScraper(target, ref, apiKey, controller.signal), timedOut]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function readScraper(target: ScraperTarget, ref: TitleRef, signal: AbortSignal): Promise<ScraperCall> {
+async function readScraper(
+  target: ScraperTarget, ref: TitleRef, apiKey: string | null, signal: AbortSignal,
+): Promise<ScraperCall> {
   // Keep the URL/save-time guard; the dispatcher independently validates and
   // pins DNS at connection time, closing the gap after this preflight check.
   try {
@@ -97,7 +107,7 @@ async function readScraper(target: ScraperTarget, ref: TitleRef, signal: AbortSi
         "Content-Type": "application/json",
         ...(target.secret ? { Authorization: `Bearer ${target.secret}` } : {}),
       },
-      body: JSON.stringify({ input: hostInput(ref) }),
+      body: JSON.stringify({ input: hostInput(ref), ...(apiKey ? { apiKey } : {}) }),
       signal,
       // The host is user-supplied, so a redirect is an SSRF bypass: the address
       // checks above apply to the URL we chose, and a 302 would send the next
@@ -278,7 +288,13 @@ export async function POST(req: Request) {
   // against a local `pnpm scraper` with no setup. In production they are
   // ignored: a shared fallback host would quietly put everyone's scraping back
   // on one person's box, which is the thing per-user endpoints exist to stop.
-  const hosts: ScraperTarget[] = await resolveScraperTargets(userId);
+  //
+  // The user's nhentai API key is read only for an nhentai title: it is sent
+  // with no other site's link.
+  const [hosts, apiKey]: [ScraperTarget[], string | null] = await Promise.all([
+    resolveScraperTargets(userId),
+    ref.source === API_KEY_SOURCE ? readApiKey(userId) : null,
+  ]);
   if (hosts.length === 0 && process.env.NODE_ENV !== "production") {
     for (const url of [process.env.SCRAPER_SERVICE_URL, process.env.SCRAPER_SERVICE_URL_FALLBACK]) {
       const trimmed = url?.trim();
@@ -317,7 +333,7 @@ export async function POST(req: Request) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       const timeout = i === hosts.length - 1 ? SCRAPER_FALLBACK_TIMEOUT_MS : SCRAPER_PRIMARY_TIMEOUT_MS;
-      const result = await callScraper(hosts[i], ref, Math.min(timeout, remaining));
+      const result = await callScraper(hosts[i], ref, apiKey, Math.min(timeout, remaining));
 
       if (result.kind === "answered") {
         // A 400 about a link this app accepted, from a host that does not say
@@ -362,7 +378,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const { scraped, via } = await scrapeTitle(ref);
+    const { scraped, via } = await scrapeTitle(ref, { apiKey });
     if (body.persist === false) {
       return NextResponse.json({ scraped, via });
     }

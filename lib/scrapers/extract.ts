@@ -25,9 +25,9 @@
 
 import * as cheerio from "cheerio";
 import { contains, type CheerioAPI } from "cheerio";
-import { cleanText, type EntityKind } from "../scrape-payload";
+import { cleanText, ENTITY_KINDS, type EntityKind } from "../scrape-payload";
 import { galleryIdOf, isSameSite, parseWebUrl } from "../sources";
-import { absoluteUrl, clip, decodeEntities, EntityBag, isoDay, parseCount, prettyTitle } from "./common";
+import { absoluteUrl, clip, decodeEntities, EntityBag, isoDay, isoDayFromUnix, parseCount, prettyTitle } from "./common";
 
 // cheerio does not re-export domhandler's node type; this is it.
 type El = Parameters<typeof contains>[0];
@@ -1045,6 +1045,247 @@ function followLink($: CheerioAPI, pageUrl: URL, id: string | null): { url: stri
 }
 
 // ---------------------------------------------------------------------------
+// The data a page embeds
+// ---------------------------------------------------------------------------
+//
+// A page whose markup says nothing about the title — an age gate the server
+// renders in its place, a client-rendered shell — often still carries the data
+// its scripts render from, in <script type="application/json">: SvelteKit's
+// copies of the API answers it fetched (data-sveltekit-fetched, the body kept
+// as a JSON string), Next.js's __NEXT_DATA__. When the markup does not read as
+// a title, readPage looks there for ONE object that is this title — its id is
+// the address's id, so a related gallery in the same payload never stands in
+// for it — and reads it by the conventions JSON galleries share: title / name
+// (an object of spellings: pretty, english, japanese…), num_pages, an upload
+// date (unix seconds or a day), tags whose type says what they are (artist,
+// parody, language…, through the same WORDS as row labels), cover/thumbnail.
+// A media path without an address is completed from a server list in the same
+// data (thumb_servers, image_servers, cdn…), or left out — never guessed.
+//
+// readData also reads a site's official JSON API answer (lib/scraper.ts),
+// which is the same object without the page around it.
+
+const MAX_DATA_NODES = 200_000;
+const MAX_DATA_TEXT = 2 * 1024 * 1024;
+
+type DataObject = Record<string, unknown>;
+const isDataObject = (v: unknown): v is DataObject => !!v && typeof v === "object" && !Array.isArray(v);
+
+function embeddedData($: CheerioAPI): unknown[] {
+  const out: unknown[] = [];
+  $('script[type="application/json"]').each((_, s) => {
+    const text = $(s).text();
+    if (text.length > MAX_DATA_TEXT) return;
+    try {
+      out.push(JSON.parse(text));
+    } catch {
+      // not data
+    }
+  });
+  return out;
+}
+
+const firstString = (obj: DataObject, keys: readonly string[]): string => {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "string" && v.trim()) return v;
+  }
+  return "";
+};
+
+const TITLE_KEYS = ["title", "name", "title_name", "titleName"] as const;
+// The display spelling first (nhentai's "pretty" is the title without its
+// bracketed credits); then whole-title spellings, Latin script before native.
+const DISPLAY_SPELLINGS = ["pretty", "display", "short"] as const;
+const FULL_SPELLINGS = ["english", "en", "romaji", "romanized", "romanised", "default", "main", "japanese", "native", "ja", "original"] as const;
+
+function dataTitle(obj: DataObject): { name: string; full: string } {
+  for (const key of TITLE_KEYS) {
+    const v = obj[key];
+    if (typeof v === "string" && v.trim()) return { name: v, full: v };
+    if (isDataObject(v)) {
+      const full = firstString(v, FULL_SPELLINGS) ||
+        (Object.values(v).find((x) => typeof x === "string" && x.trim()) as string | undefined) || "";
+      const name = firstString(v, DISPLAY_SPELLINGS) || full;
+      if (name) return { name, full };
+    }
+  }
+  return { name: "", full: "" };
+}
+
+const PAGE_KEYS = ["num_pages", "numPages", "page_count", "pageCount", "pages_count", "pagesCount", "numberOfPages", "total_pages", "totalPages", "pages", "images"] as const;
+
+function dataPages(obj: DataObject): number {
+  for (const key of PAGE_KEYS) {
+    const v = obj[key];
+    const n = typeof v === "number" ? v : typeof v === "string" ? parseCount(v) : Array.isArray(v) ? v.length : 0;
+    if (Number.isInteger(n) && n > 0 && n <= 100_000) return n;
+  }
+  return 0;
+}
+
+const DATE_KEYS = ["upload_date", "uploadDate", "uploaded_at", "uploadedAt", "date_uploaded", "posted_at", "postedAt", "published_at", "publishedAt", "datePublished", "created_at", "createdAt", "posted", "added", "date"] as const;
+
+function dataDay(obj: DataObject): string | null {
+  for (const key of DATE_KEYS) {
+    const v = obj[key];
+    const n = typeof v === "number" ? v : typeof v === "string" && /^\d{9,13}$/.test(v.trim()) ? Number(v) : NaN;
+    // Unix time: seconds, or milliseconds once it is too large to be seconds.
+    const day = Number.isFinite(n) ? isoDayFromUnix(n > 1e11 ? n / 1000 : n) : typeof v === "string" ? concreteDay(v) : null;
+    if (day) return day;
+  }
+  return null;
+}
+
+const COVER_KEYS = ["cover", "cover_url", "coverUrl", "cover_image", "coverImage", "thumbnail", "thumbnail_url", "thumbnailUrl", "thumb", "poster", "image", "image_url", "imageUrl"] as const;
+
+function mediaPath(v: unknown): string {
+  if (typeof v === "string") return v.trim();
+  if (isDataObject(v)) return firstString(v, ["url", "src", "href", "path"]).trim();
+  return "";
+}
+
+function dataCover(obj: DataObject, servers: string[], pageUrl: URL): string {
+  for (const key of COVER_KEYS) {
+    const path = mediaPath(obj[key]);
+    if (!path) continue;
+    if (/^(?:https?:)?\/\//i.test(path)) return absoluteUrl(path, pageUrl.toString());
+    if (servers.length) return absoluteUrl(path.replace(/^\/+/, ""), servers[0].endsWith("/") ? servers[0] : `${servers[0]}/`);
+    // A root-relative path is the page's own site; a bare one needs a server.
+    if (path.startsWith("/")) return absoluteUrl(path, pageUrl.toString());
+  }
+  return "";
+}
+
+// "thumb_servers", "image_servers", "cdn_base_url", "mediaHost"… → the list of
+// addresses media paths are served from. Thumbnail servers first: a cover is
+// a thumbnail-sized image.
+const SERVER_KEY = /^(?:thumb(?:nail)?s?|images?|img|media|cdn|static)[_-]?(?:servers?|hosts?|base(?:[_-]?url)?|domains?|urls?)$/i;
+
+function serverList(v: unknown): string[] {
+  const out: string[] = [];
+  for (const item of Array.isArray(v) ? v : [v]) {
+    if (typeof item === "string" && /^https:\/\/[^/\s]+/i.test(item.trim())) out.push(item.trim());
+  }
+  return out;
+}
+
+function dataEntities(obj: DataObject, pageUrl: URL, bag: EntityBag): void {
+  for (const [key, list] of Object.entries(obj)) {
+    if (!Array.isArray(list)) continue;
+    const listKind = meaningOf(key);
+    if (!listKind || !(ENTITY_KINDS as readonly string[]).includes(listKind)) continue;
+    for (const item of list.slice(0, 500)) {
+      let raw = "", type = "", href = "", count = 0;
+      if (typeof item === "string") {
+        raw = item;
+      } else if (isDataObject(item)) {
+        raw = firstString(item, ["name", "value", "title", "label"]);
+        type = firstString(item, ["type", "namespace", "kind", "category", "group"]);
+        href = firstString(item, ["url", "href", "link", "path"]);
+        const n = Number(item.count ?? item.total ?? item.total_works ?? item.works ?? 0);
+        count = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+      }
+      if (!raw.trim()) continue;
+      // An explicit type decides; an unknown one ("uploader", "reclass") is
+      // left out rather than guessed. "artist:foo" in a plain list says it too.
+      const ns = !type ? namespaced(raw) : null;
+      const said = type || (ns && WORDS[ns[0]] ? ns[0] : "");
+      const kind = said ? meaningOf(said) : listKind;
+      if (!kind || !(ENTITY_KINDS as readonly string[]).includes(kind)) continue;
+      const entityKind = kind as EntityKind;
+      const abs = absoluteUrl(href, pageUrl.toString());
+      const link = abs && isSameSite(new URL(abs).hostname, pageUrl.hostname) ? abs : "";
+      for (const name of cleanName(raw, entityKind)) {
+        if (entityKind === "tags" && FORMAT_WORDS.has(name.toLowerCase())) continue;
+        bag.add(entityKind, name, link, count);
+      }
+    }
+  }
+}
+
+function hasWorkShape(obj: DataObject): boolean {
+  return dataPages(obj) > 0 ||
+    Object.entries(obj).some(([key, v]) => Array.isArray(v) && v.length > 0 && (ENTITY_KINDS as readonly string[]).includes(meaningOf(key) ?? ""));
+}
+
+// One pass over everything the page carries: the first object that is this
+// title, and the media servers named anywhere. JSON documents stored as
+// strings are opened on the way.
+function scanData(roots: readonly unknown[], id: string): { work: DataObject | null; servers: string[] } {
+  const queue: unknown[] = [...roots];
+  let work: DataObject | null = null;
+  const thumbs: string[] = [];
+  const others: string[] = [];
+  for (let at = 0; at < queue.length && at < MAX_DATA_NODES; at++) {
+    const v = queue[at];
+    if (typeof v === "string") {
+      const text = v.trimStart();
+      if ((text[0] === "{" || text[0] === "[") && text.length <= MAX_DATA_TEXT) {
+        try {
+          queue.push(JSON.parse(text));
+        } catch {
+          // a string that only looks like data
+        }
+      }
+      continue;
+    }
+    if (Array.isArray(v)) {
+      for (const item of v) queue.push(item);
+      continue;
+    }
+    if (!isDataObject(v)) continue;
+    const ownId = v.id ?? v.gallery_id ?? v.galleryId ?? v.gid;
+    if (!work && (typeof ownId === "string" || typeof ownId === "number") && String(ownId) === id &&
+      dataTitle(v).name && hasWorkShape(v)) {
+      work = v;
+    }
+    for (const [key, child] of Object.entries(v)) {
+      if (SERVER_KEY.test(key)) (/thumb/i.test(key) ? thumbs : others).push(...serverList(child));
+      queue.push(child);
+    }
+  }
+  return { work, servers: [...thumbs, ...others] };
+}
+
+/**
+ * Read this title from JSON data — what a page embeds, or a site's official
+ * API answer. `pageUrl` is the title's page: it names the id to look for and
+ * the site entity links must stay on. null when no object there is this title.
+ */
+export function readData(roots: readonly unknown[], pageUrl: string): PageReading | null {
+  const url = parseWebUrl(pageUrl);
+  const id = url ? galleryIdOf(url) : null;
+  if (!url || !id || roots.length === 0) return null;
+  const { work, servers } = scanData(roots, id);
+  if (!work) return null;
+
+  const { name, full } = dataTitle(work);
+  const title_name = clip(prettyTitle(firstOfBilingual(cleanText(decodeEntities(name)))));
+  if (!title_name) return null;
+  const bag = new EntityBag();
+  dataEntities(work, url, bag);
+  // What the full title's brackets say, for the credits the data did not list.
+  const listed = bag.result();
+  const conv = fromTitleConvention(cleanText(decodeEntities(full)));
+  const missing = { groups: !listed.groups.length, artists: !listed.artists.length, parodies: !listed.parodies.length };
+  if (missing.groups) conv.groups.forEach((n) => bag.add("groups", n, ""));
+  if (missing.artists) conv.artists.forEach((n) => bag.add("artists", n, ""));
+  if (missing.parodies) conv.parodies.forEach((n) => bag.add("parodies", n, ""));
+  const image_link = dataCover(work, servers, url);
+  return {
+    kind: "gallery",
+    title: {
+      title_name,
+      image_link: image_link.length <= 1024 ? image_link : "",
+      pages: dataPages(work),
+      uploaded_at: dataDay(work),
+      ...bag.result(),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Reading a page
 // ---------------------------------------------------------------------------
 
@@ -1148,8 +1389,12 @@ function chooseScope($: CheerioAPI, heading: El | null, pageUrl: URL): { scope: 
   return { scope: $("body"), root: null };
 }
 
-/** Read one page. `pageUrl` is where it was served from (after redirects). */
-export function readPage(html: string, pageUrl: string): PageReading {
+/**
+ * Read one page. `pageUrl` is where it was served from (after redirects).
+ * `extraData`: JSON the caller already holds about the site (a media server
+ * list from its API) for reading what the page embeds.
+ */
+export function readPage(html: string, pageUrl: string, extraData: readonly unknown[] = []): PageReading {
   const $ = cheerio.load(html);
   // Cheerio text/clone helpers recurse. Refuse a pathological tree before
   // calling them, instead of letting a raw RangeError escape the scraper.
@@ -1161,10 +1406,15 @@ export function readPage(html: string, pageUrl: string): PageReading {
   }
   try {
     const decl = declared($);
+    const data = embeddedData($);
     ownTitle = fold(`${decl.title} ${textOf($, $("title"))}`);
     $("script, style, noscript, template, svg, iframe, link").remove();
     pageSizes = measure($.root().get(0)!);
-    return read($, new URL(pageUrl), decl);
+    const reading = read($, new URL(pageUrl), decl);
+    // The markup first: what a page shows is what it is. Only a page that
+    // reads as nothing gets its embedded data asked (see readData).
+    if (reading.kind !== "none" || data.length === 0) return reading;
+    return readData([...data, ...extraData], pageUrl) ?? reading;
   } finally {
     pageSizes = null;
     ownTitle = "";

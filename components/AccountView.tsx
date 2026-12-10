@@ -4,6 +4,7 @@ import { ArrowLeft, BadgeCheck } from "lucide-react";
 import { identityPalette, seedFromString } from "@/lib/cover-art";
 import type { ScraperEndpointView } from "@/lib/scraper-endpoints";
 import { ScraperSettings } from "./ScraperSettings";
+import { ApiKeySettings } from "./ApiKeySettings";
 import { SignOutButton } from "./SignOutButton";
 import { Wordmark } from "./Wordmark";
 import { DeleteAccount } from "./DeleteAccount";
@@ -55,13 +56,15 @@ export function AccountFrame({ children }: { children: ReactNode }) {
 }
 
 export function AccountView({
-  email, name, endpoints, limit, secretStorageReady,
+  email, name, endpoints, limit, secretStorageReady, hasApiKey,
 }: {
   email: string;
   name: string;
   endpoints: ScraperEndpointView[];
   limit: number;
   secretStorageReady: boolean;
+  /** Whether an nhentai API key is saved; the key itself never reaches the page. */
+  hasApiKey: boolean;
 }) {
   const [a, b] = identityPalette(seedFromString(email));
   const displayName = name || email.split("@")[0] || "you";
@@ -108,9 +111,10 @@ export function AccountView({
       </section>
 
       <ScraperSettings initialEndpoints={endpoints} limit={limit} secretStorageReady={secretStorageReady} />
+      <ApiKeySettings initialHasKey={hasApiKey} secretStorageReady={secretStorageReady} />
       <section aria-labelledby="export-heading" className="flex flex-col gap-3 rounded-2xl border border-nh-border bg-nh-surface p-5">
         <h2 id="export-heading" className="font-display text-lg font-bold">Export my collection</h2>
-        <p className="text-sm text-nh-text-2">Download your titles, names, metadata and reading history as JSON. Scraper credentials are excluded. Up to {EXPORT_LIMIT} exports per UTC day.</p>
+        <p className="text-sm text-nh-text-2">Download your titles, names, metadata and reading history as JSON. Scraper credentials and API keys are excluded. Up to {EXPORT_LIMIT} exports per UTC day.</p>
         <a href="/api/export" className={`text-sm text-nh-accent underline ${FOCUS_RING}`}>Download collection JSON</a>
       </section>
       <DeleteAccount />

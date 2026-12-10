@@ -238,3 +238,16 @@ model ScraperEndpoint {
   @@id([userId, position])
   @@map("scraper_endpoints")
 }
+
+// A user's key for a site's official API (migration 9c_api_keys; today only
+// nhentai's). Sent to the user's own scraper hosts, never to the browser.
+model ApiKey {
+  userId    String   @map("user_id") @db.VarChar(64)
+  source    String   @db.VarChar(16)
+  /// AES-256-GCM ciphertext from lib/secret-box.ts.
+  keyEnc    String   @map("key_enc")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@id([userId, source])
+  @@map("api_keys")
+}

@@ -177,7 +177,11 @@ gates — each refuses on its own, and none trusts the one before it:
    preserved, with certificate verification left enabled). The proxy is kept
    with its client and closed on shutdown or idle expiry. The browser may
    contact another public site during a redirect; the final page still has to
-   belong to the requested site/title to be read.
+   belong to the requested site/title to be read. A site's official API
+   (`OFFICIAL_APIS` in `lib/scraper.ts`) is fetched the same way — public
+   addresses only, through the impit proxy — at a fixed address on the
+   title's own site; it is never redirected to, and an answer about another
+   id is not read.
 3. **The write boundary re-derives the payload** (`lib/scrape-payload.ts`),
    because a commit's payload comes back from the browser and a host's answer
    comes from a machine the user controls. Unknown keys are dropped; the source
@@ -323,6 +327,32 @@ it.
 If a stored secret will not decrypt (key rotated, row tampered with) the host is
 **dropped**, not called without a credential. Silently downgrading a
 credentialed call to an anonymous one is how a key rotation becomes an incident.
+
+### nhentai API keys
+
+A user may save their own key for nhentai's official API on `/account`
+(`api_keys`, migration 9c; `lib/api-keys.ts`). It is a credential for the
+user's account on another site, so it is handled like a host secret:
+
+- **Encrypted at rest** with the same AES-256-GCM box under `SCRAPER_CRED_KEY`,
+  and **never sent to the browser**: the form learns only whether a key is
+  saved, and it is excluded from exports. Account deletion removes it.
+- **Checked before it is stored, and again by the host** (`lib/api-key.ts`):
+  8–256 visible ASCII characters with no spaces, because it ends up in an HTTP
+  header. A line break cannot reach `Authorization: Key …`.
+- **Sent only where it is needed.** `/api/scrape` reads it only for an nhentai
+  title and sends it only to the user's own registered hosts. That request uses
+  the same pinned public addresses and `redirect: "error"` as the bearer token.
+  The host puts it only on the request to nhentai's gallery API. Pages, other
+  sites and the public media server list (`/api/v2/cdn`) never receive it. It
+  is not logged.
+- **A key that will not decrypt is skipped**, unlike a host secret: nhentai's
+  API is public, and a key only raises the rate limit, so asking anonymously
+  downgrades nothing.
+
+A key from the request takes precedence over the host's own `NHENTAI_API_KEY`.
+Only callers who hold the host's `SCRAPER_SECRET` can send one, and a host
+without a secret listens on loopback only.
 
 ## Shared scraper service: `SCRAPER_SECRET`
 

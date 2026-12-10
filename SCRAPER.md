@@ -92,7 +92,11 @@ rendered and unrendered, the HentaiFox/IMHentai engine, Pururin, Hentai2Read,
 and negative pages: listings, searches, tag pages, 404s, login walls, a news
 article) is run by `lib/scrapers/corpus.test.ts`. The pages were reconstructed
 from how those sites are built, not downloaded (the build machine cannot reach
-them), so a live page can still differ. When a site reads wrong: save its HTML
+them), so a live page can still differ. nhentai after its 2026 redesign
+(checked live 2026-12-10): the official API path read a gallery in ~250 ms with
+its cover; the page's embedded data read the same fields from a saved live
+page; the browser's age-gate answer is covered by a test with a fake browser
+only (`nhentai-age-gate` is the synthetic fixture of that page). When a site reads wrong: save its HTML
 as a new fixture with the expectation you want, and make the generic rule that
 fixes it pass without breaking the others — never add a site-specific branch.
 
@@ -129,15 +133,33 @@ signed-in tab to read it.
 
 ## How scraping works
 
-Two layers, in `lib/scraper.ts`:
+Three ways in, in `lib/scraper.ts`, each the next one's fallback:
 
+0. **The site's official API**, for a site that publishes one and asks
+   clients to use it (`OFFICIAL_APIS`; today only nhentai, whose 2026 redesign
+   serves a date-of-birth age gate instead of the gallery and asks scrapers
+   in its HTML to use `/api/v2`). The answer is read by the same generic
+   `readData` as data a page embeds. Anonymous: 20 requests/min per IP; with
+   a key, 45. The key is the user's own from `/account` (sent by the app in
+   the request, see below), else the host's `NHENTAI_API_KEY`. Create one in
+   the nhentai account settings, as the README describes. As nhentai's docs
+   ask, API requests carry `User-Agent: nhdb/0.1
+   (https://github.com/TrueRaho/nhdb; self-hosted doujin collection
+   catalogue)`, and a 429 makes the host leave the API alone for its
+   `Retry-After` (a minute without one, at most ten). Media paths are used as
+   given. A rate limit or any other failure falls through to the page.
 1. **impit** — a TLS/HTTP2-impersonating HTTP client that passes Cloudflare's
    fingerprint gate without a browser (~150 ms). Profile via
-   `SCRAPER_BROWSER_PROFILE` (default `chrome`).
+   `SCRAPER_BROWSER_PROFILE` (default `chrome`). The page is read from its
+   markup; a page whose markup reads as nothing is read from the JSON its
+   scripts render from (SvelteKit `data-sveltekit-fetched`, Next.js
+   `__NEXT_DATA__`), when that holds an object with this title's id.
 2. **Playwright** — a real stealth browser kept as a warm singleton, used when
    impit is challenged, or when the page impit got did not read as a title
-   (it may only exist once its scripts run). The HTTP response reports which
-   layer was used as `via: "impit" | "fallback"`.
+   (it may only exist once its scripts run). A date-of-birth age gate in the
+   standard fields (`autocomplete="bday-…"`) is answered with an adult date
+   and its form submitted before the page is read. The HTTP response reports
+   `via: "impit" | "fallback"` (the API counts as `impit`).
 
 ## Request shape
 
@@ -146,9 +168,11 @@ POST /scrape           Authorization: Bearer $SCRAPER_SECRET
   { "input": "177013" }                                   # nhentai id / url
   { "input": "https://somesite.example/gallery/98765/" }  # a title link on any site
   { "input": "hitomi:1234567" }                            # a legacy source:id ref (seven old keys)
+  { "input": "177013", "apiKey": "…" }                    # + the user's nhentai API key, if saved
   → 200 { "scraped": { "source": "somesite.example", "source_id": "98765",
                        "url": "https://somesite.example/gallery/98765/", ... }, "via": "impit" }
   → 400 { "error": "Not a link to a title: …", "code": "BAD_INPUT" }
+  → 400 { "error": "Invalid 'apiKey'", "code": "BAD_INPUT" }        # not 8–256 visible ASCII characters
   → 404 { "error": "… is not a title page: the page lists other titles — a listing, not a title", "code": "NOT_FOUND" }
 GET  /                  → 200 { "ok": true }   # health check (no auth)
 ```
@@ -158,6 +182,11 @@ understands) and other titles as their page address. A host from before it
 could read any site answers an unfamiliar link with a 400; the app reports that
 as "probably running an older version" and tries the next host. Update the host
 to scrape any site.
+
+`apiKey` is sent only with nhentai titles, and only when the user saved a key
+on `/account`. It takes the place of the host's `NHENTAI_API_KEY` for that
+request and goes only to nhentai's API. An older host ignores the field and
+uses its own key or none.
 
 ## Run locally (ngrok)
 
