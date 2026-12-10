@@ -50,9 +50,15 @@ export async function GET(request: Request) {
   }
 
   try {
-    const requests = await consumeCoverRequestBudget(userId);
+    // Concurrent, to save a database round trip per cover: the byte pre-check
+    // only reads, so running it alongside the request charge changes nothing
+    // either one decides. The request denial still answers first, and a
+    // byte-precheck denial still spends a request, as before.
+    const [requests, bytes] = await Promise.all([
+      consumeCoverRequestBudget(userId),
+      checkCoverByteBudget(userId),
+    ]);
     if (!requests.allowed) return overBudget("Cover request limit reached. Try again later.", requests.retryAfterSeconds);
-    const bytes = await checkCoverByteBudget(userId);
     if (!bytes.allowed) return overBudget("Monthly cover budget reached. Try again later.", bytes.retryAfterSeconds);
   } catch (error) {
     console.error("cover budget unavailable:", error);

@@ -38,7 +38,7 @@ describe("GET /api/cover", () => {
     expect(consumeCoverBudget).toHaveBeenCalledWith("user-a", JPEG.byteLength);
     expect(consumeCoverRequestBudget).toHaveBeenCalledExactlyOnceWith("user-a");
     expect(checkCoverByteBudget).toHaveBeenCalledExactlyOnceWith("user-a");
-    expect(consumeCoverRequestBudget).toHaveBeenCalledBefore(vi.mocked(checkCoverByteBudget));
+    expect(consumeCoverRequestBudget).toHaveBeenCalledBefore(vi.mocked(fetchCover));
     expect(checkCoverByteBudget).toHaveBeenCalledBefore(vi.mocked(fetchCover));
     expect(fetchCover).toHaveBeenCalledBefore(vi.mocked(consumeCoverBudget));
     expect(res.status).toBe(200);
@@ -149,8 +149,21 @@ describe("GET /api/cover", () => {
     expect(res.headers.get("retry-after")).toBe("300");
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(fetchCover).not.toHaveBeenCalled();
-    expect(checkCoverByteBudget).not.toHaveBeenCalled();
     expect(consumeCoverBudget).not.toHaveBeenCalled();
+  });
+
+  it("answers with the request denial when both preflight checks deny", async () => {
+    // The two run concurrently; which one settles first must not decide the reply.
+    vi.mocked(consumeCoverRequestBudget).mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return { allowed: false, limit: 10_000, retryAfterSeconds: 300 };
+    });
+    vi.mocked(checkCoverByteBudget).mockResolvedValue({ allowed: false, limit: 4_000_000_000, retryAfterSeconds: 1000 });
+    const res = await get();
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("300");
+    expect(await res.text()).toContain("request limit");
+    expect(fetchCover).not.toHaveBeenCalled();
   });
 
   it.each([3_221_225_472, 4_000_000_000])("pre-check denies an exhausted byte ceiling of %s before fetching", async (limit) => {
