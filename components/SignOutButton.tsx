@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { LogOut } from "lucide-react";
-import { authClient } from "@/lib/auth/client";
 import { SIGN_IN_PATH } from "@/lib/auth/paths";
 import { Button } from "@/components/ui/button";
 
@@ -13,6 +12,9 @@ export function SignOutButton() {
     setPending(true);
     setError(false);
     try {
+      // Imported on click: this button sits on every gallery page, and the
+      // auth SDK is too heavy to ship for a rarely-pressed button.
+      const { authClient } = await import("@/lib/auth/client");
       const result = await authClient.signOut();
       if (result.error) throw new Error("Sign-out failed");
       // A full navigation discards all user-specific React/router state.
