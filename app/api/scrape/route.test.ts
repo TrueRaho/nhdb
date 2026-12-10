@@ -307,12 +307,37 @@ describe("POST /api/scrape — pre-scraped commit path", () => {
     expect(vi.mocked(revalidateTag).mock.calls.length).toBeGreaterThan(0);
   });
 
-  it("maps a validation error to 400, not 500", async () => {
-    const err = new Error("Invalid scrape payload: pages must be a non-negative number");
-    err.name = "ValidationError";
-    vi.mocked(upsertScrapedTitle).mockRejectedValueOnce(err);
+  it("answers with the parsed payload, not the client's raw object", async () => {
+    const res = await POST(req({ scraped: { ...SCRAPED, extra: "not stored" } }));
+    expect(res.status).toBe(200);
+    expect(upsertScrapedTitle).toHaveBeenCalledWith("user-a", SCRAPED);
+    expect((await res.json()).scraped).toEqual(SCRAPED);
+  });
+
+  it("refuses a malformed payload with 400 before writing", async () => {
     const res = await POST(req({ scraped: { ...SCRAPED, pages: -1 } }));
     expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/pages must be/);
+    expect(upsertScrapedTitle).not.toHaveBeenCalled();
+  });
+
+  it("maps a validation error from the write boundary to 400, not 500", async () => {
+    const err = new Error("Invalid scrape payload: too many tags");
+    err.name = "ValidationError";
+    vi.mocked(upsertScrapedTitle).mockRejectedValueOnce(err);
+    const res = await POST(req({ scraped: SCRAPED }));
+    expect(res.status).toBe(400);
+  });
+
+  it("keeps Prisma's own validation errors internal", async () => {
+    // Its name says "Validation" too, but its message describes the query.
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const err = new Error("Invalid `prisma.title.upsert()` invocation: …");
+    err.name = "PrismaClientValidationError";
+    vi.mocked(upsertScrapedTitle).mockRejectedValueOnce(err);
+    const res = await POST(req({ scraped: SCRAPED }));
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).toBe("Internal commit error");
   });
 });
 

@@ -5,7 +5,7 @@ import { datasetTag, similarAnyTag, similarTag, statsTag, titleTag, titlesListTa
 import { MIN_SHARED_TITLES, rankAffinity, type AffinityRow, type TagAffinity } from "./affinity";
 import { inferGhostTags, type GhostSource, type GhostSourceKind, type GhostTag } from "./ghost";
 import { parseScrapePayload, type ScrapeEntity } from "./scrape-payload";
-import { titleUpsertSql } from "./title-upsert";
+import { relinkSql, titleUpsertSql, type LinkKind } from "./title-upsert";
 import { parseTitleRef, refLabel, titleUrl, toTitleKey, type TitleKey } from "./sources";
 import { isHashtag } from "./utils";
 import { DELETE_BATCH } from "./swipe";
@@ -114,43 +114,19 @@ export async function upsertScrapedTitle(userId: string, payload: unknown) {
     // interactive transaction — every tx query serializes on one connection
     // anyway, and concurrent awaits have caused ordering issues on some
     // adapters.
-    const artistIds = await batchUpsertArtists(tx, userId, s.artists);
-    const groupIds = await batchUpsertGroups(tx, userId, s.groups);
-    const characterIds = await batchUpsertCharacters(tx, userId, s.characters);
-    const parodyIds = await batchUpsertParodies(tx, userId, s.parodies);
-    const tagIds = await batchUpsertTags(tx, userId, s.tags);
+    const links: [LinkKind, number[]][] = [
+      ["artists", await batchUpsertArtists(tx, userId, s.artists)],
+      ["groups", await batchUpsertGroups(tx, userId, s.groups)],
+      ["characters", await batchUpsertCharacters(tx, userId, s.characters)],
+      ["parodies", await batchUpsertParodies(tx, userId, s.parodies)],
+      ["tags", await batchUpsertTags(tx, userId, s.tags)],
+    ];
 
-    await tx.titleArtist.deleteMany({ where: { userId, hashtag } });
-    await tx.titleGroup.deleteMany({ where: { userId, hashtag } });
-    await tx.titleCharacter.deleteMany({ where: { userId, hashtag } });
-    await tx.titleParody.deleteMany({ where: { userId, hashtag } });
-    await tx.titleTag.deleteMany({ where: { userId, hashtag } });
-
-    if (artistIds.length)
-      await tx.titleArtist.createMany({
-        data: artistIds.map((idArtist) => ({ userId, hashtag, idArtist })),
-        skipDuplicates: true,
-      });
-    if (groupIds.length)
-      await tx.titleGroup.createMany({
-        data: groupIds.map((idGroup) => ({ userId, hashtag, idGroup })),
-        skipDuplicates: true,
-      });
-    if (characterIds.length)
-      await tx.titleCharacter.createMany({
-        data: characterIds.map((idCharacter) => ({ userId, hashtag, idCharacter })),
-        skipDuplicates: true,
-      });
-    if (parodyIds.length)
-      await tx.titleParody.createMany({
-        data: parodyIds.map((idParodie) => ({ userId, hashtag, idParodie })),
-        skipDuplicates: true,
-      });
-    if (tagIds.length)
-      await tx.titleTag.createMany({
-        data: tagIds.map((idTag) => ({ userId, hashtag, idTag })),
-        skipDuplicates: true,
-      });
+    // Only the links that changed are written (lib/title-upsert.ts relinkSql
+    // says why: the tag triggers rewrite every title sharing a touched tag).
+    for (const [kind, ids] of links) {
+      for (const statement of relinkSql(userId, hashtag, kind, ids)) await tx.$executeRaw(statement);
+    }
 
     return tx.title.findUniqueOrThrow({
       where: { userId_hashtag: { userId, hashtag } },
@@ -159,12 +135,16 @@ export async function upsertScrapedTitle(userId: string, payload: unknown) {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
+// Linked entities come back in a fixed order — by entity id, i.e. the order the
+// collection first met them. Without an ORDER BY the order was whatever plan
+// Postgres picked, so a card's first tags and "the" artist (artists[0], also
+// what Stats' most-read list shows) could change between two reads.
 const titleInclude = {
-  artists: { include: { artist: true } },
-  groups: { include: { group: true } },
-  characters: { include: { character: true } },
-  parodies: { include: { parody: true } },
-  tags: { include: { tag: true } },
+  artists: { include: { artist: true }, orderBy: { idArtist: "asc" } },
+  groups: { include: { group: true }, orderBy: { idGroup: "asc" } },
+  characters: { include: { character: true }, orderBy: { idCharacter: "asc" } },
+  parodies: { include: { parody: true }, orderBy: { idParodie: "asc" } },
+  tags: { include: { tag: true }, orderBy: { idTag: "asc" } },
 } as const;
 
 export type TitleWithRelations = Prisma.TitleGetPayload<{ include: typeof titleInclude }>;
@@ -346,7 +326,7 @@ function buildOrderBy(field: SortField, dir: "asc" | "desc"): Prisma.TitleOrderB
     case "pages": return [{ pages: dir }, { hashtag: "desc" }];
     case "hashtag": return [{ hashtag: dir }];
     case "title": return [{ titleName: dir }, { hashtag: "desc" }];
-    case "tag-count": return [{ tags: { _count: dir } }, { hashtag: "desc" }];
+    // "tag-count" and "random" never get here: queryTitles orders them itself.
     // avg_tag_value is denormalized on titles and kept current by DB triggers,
     // so this is a plain indexed sort. hashtag breaks the many ties for stable
     // pagination. Nulls (tag-less titles) sink to the bottom.
@@ -383,23 +363,49 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
   const sortField = p.sortField ?? "added-at";
   const sortDir = p.sortDir ?? "desc";
 
-  if (sortField === "random") {
-    // Deterministic per-seed shuffle of the *filtered* set: "load more" pages stay
-    // consistent, a new seed (per client query) reshuffles, and filters apply.
-    // Plain ORDER BY random() would be frozen by "use cache".
-    const seed = p.seed ?? 0;
-    const matching = await prisma.title.findMany({ where, select: { hashtag: true } });
-    const shuffled = matching
-      .map(({ hashtag }) => ({ hashtag, key: hashMix(hashtag, seed) }))
-      .sort((a, b) => a.key - b.key || a.hashtag - b.hashtag)
-      .slice(offset, offset + limit)
-      .map((r) => r.hashtag);
-    if (shuffled.length === 0) return { items: [], total: matching.length };
+  // Two orders are computed in app code over the filtered set's keys, then one
+  // page of rows is read in that order:
+  //   * "random" — a deterministic per-seed shuffle: "load more" pages stay
+  //     consistent, a new seed (per client query) reshuffles, and filters
+  //     apply. Plain ORDER BY random() would be frozen by "use cache".
+  //   * "tag-count" — Prisma's `orderBy: { tags: { _count } }` aggregates
+  //     titlestotags for EVERY user (`WHERE 1=1 GROUP BY …`) and joins the
+  //     result; whether the owner filter reaches that aggregate is left to the
+  //     planner. Counting only this collection's links is bounded by the title
+  //     cap whatever the planner does.
+  if (sortField === "random" || sortField === "tag-count") {
+    const [matching, tagCounts] = await Promise.all([
+      prisma.title.findMany({ where, select: { hashtag: true } }),
+      sortField === "tag-count"
+        ? prisma.$queryRaw<{ hashtag: number; n: number }[]>(Prisma.sql`
+            SELECT hashtag, COUNT(*)::int AS n FROM titlestotags WHERE user_id = ${userId} GROUP BY hashtag
+          `)
+        : Promise.resolve([]),
+    ]);
+    let ordered: number[];
+    if (sortField === "random") {
+      const seed = p.seed ?? 0;
+      ordered = matching
+        .map(({ hashtag }) => ({ hashtag, key: hashMix(hashtag, seed) }))
+        .sort((a, b) => a.key - b.key || a.hashtag - b.hashtag)
+        .map((r) => r.hashtag);
+    } else {
+      // Same order as the Prisma sort it replaces: untagged titles count 0,
+      // and the unique hashtag (desc) breaks ties for stable pagination.
+      const countOf = new Map(tagCounts.map((r) => [r.hashtag, Number(r.n)]));
+      const sign = sortDir === "asc" ? 1 : -1;
+      ordered = matching
+        .map(({ hashtag }) => ({ hashtag, n: countOf.get(hashtag) ?? 0 }))
+        .sort((a, b) => sign * (a.n - b.n) || b.hashtag - a.hashtag)
+        .map((r) => r.hashtag);
+    }
+    const page = ordered.slice(offset, offset + limit);
+    if (page.length === 0) return { items: [], total: matching.length };
     const items = await prisma.title.findMany({
-      where: { userId, hashtag: { in: shuffled } },
+      where: { userId, hashtag: { in: page } },
       include: titleInclude,
     });
-    const order = new Map(shuffled.map((h, i) => [h, i]));
+    const order = new Map(page.map((h, i) => [h, i]));
     items.sort((a, b) => (order.get(a.hashtag) ?? 0) - (order.get(b.hashtag) ?? 0));
     return { items, total: matching.length };
   }
@@ -533,8 +539,17 @@ export type DatasetPayload = {
   total: number;
 };
 
+// "use cache: remote" (Vercel Runtime Cache; the default in-memory handler
+// where the platform provides none, e.g. `pnpm dev`): every render of `/`
+// reads this, and a plain "use cache" entry lives in one function instance's
+// memory, so most visits landed on a cold instance and paid seven aggregates.
+// The remote entry is shared by every instance until a write busts `dataset`.
+// It is a small payload (names + counts) that changes only on commit/delete —
+// cheap in the plan's 8 KB read/write units. getGhostIndex stays in-memory on
+// purpose: it can approach the 2 MB item limit for a large collection and is
+// rewritten after every commit, which would spend write units fastest.
 export async function getDataset(userId: string): Promise<DatasetPayload> {
-  "use cache";
+  "use cache: remote";
   assertUserId(userId);
   cacheTag(datasetTag(userId));
   cacheLife("max");
@@ -774,7 +789,8 @@ export async function getStats(userId: string, timeZone?: string): Promise<Stats
       select: {
         hashtag: true, source: true, sourceId: true, url: true, titleName: true, alterName: true, pages: true,
         readCount: true, imageLink: true,
-        artists: { take: 1, include: { artist: { select: { artistName: true } } } },
+        // The same first artist the gallery shows (titleInclude's order).
+        artists: { take: 1, orderBy: { idArtist: "asc" }, include: { artist: { select: { artistName: true } } } },
       },
     }),
   ]);
@@ -992,6 +1008,8 @@ export type GhostIndex = {
  * the ghosts of every other work by that artist, so a stored table would need a
  * recompute on the write path — and that path is already constrained by the
  * serialized-write contract the stat triggers impose.
+ *
+ * In-memory "use cache", not remote: see the note above getDataset.
  */
 export async function getGhostIndex(userId: string): Promise<GhostIndex> {
   "use cache";

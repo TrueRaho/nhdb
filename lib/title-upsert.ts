@@ -49,3 +49,46 @@ export function titleUpsertSql(userId: string, s: ScrapeResult): Prisma.Sql {
     RETURNING hashtag, (xmax = 0) AS created
   `;
 }
+
+// The five join tables a title's entities hang off. Identifiers are literals
+// from this table, never input, so embedding them with Prisma.raw is safe.
+export const LINK_TABLES = {
+  artists: { table: "titlestoartists", id: "id_artist" },
+  groups: { table: "titlestogroups", id: "id_group" },
+  characters: { table: "titlestocharacters", id: "id_character" },
+  parodies: { table: "titlestoparodies", id: "id_parodie" },
+  tags: { table: "titlestotags", id: "id_tag" },
+} as const;
+export type LinkKind = keyof typeof LINK_TABLES;
+
+// Points one title's links of one kind at exactly `ids`, touching only what
+// changed: a DELETE of the links that are gone, an INSERT … ON CONFLICT DO
+// NOTHING of the ones that are new. Run inside the upsertScrapedTitle
+// transaction, after the entity upserts.
+//
+// Not delete-everything-and-reinsert, which is what this replaced. The
+// migration-3/6 statement triggers on titlestotags recompute avg_tag_value for
+// every title sharing a touched tag — with broad tags most of the collection,
+// and each of those UPDATEs rewrites the row and all its indexes (the column is
+// indexed, so none is HOT). Delete-and-reinsert touched every tag twice on every
+// save, even a re-scrape that changed nothing. Here an unchanged link is in
+// neither statement: rows skipped by DO NOTHING are not in the trigger's
+// transition table, so a re-scrape that changed nothing recomputes nothing.
+// prisma/migration.test.ts runs these statements against the real triggers.
+//
+// The deferred orphan sweep (migration 4) is unaffected: it still runs at
+// commit and still only reaps entities that really lost their last link.
+export function relinkSql(userId: string, hashtag: number, kind: LinkKind, ids: readonly number[]): Prisma.Sql[] {
+  const { table, id } = LINK_TABLES[kind];
+  const keep = [...new Set(ids)];
+  const where = Prisma.sql`user_id = ${userId} AND hashtag = ${hashtag}`;
+  if (keep.length === 0) return [Prisma.sql`DELETE FROM ${Prisma.raw(table)} WHERE ${where}`];
+  return [
+    Prisma.sql`DELETE FROM ${Prisma.raw(table)} WHERE ${where} AND ${Prisma.raw(id)} NOT IN (${Prisma.join(keep)})`,
+    Prisma.sql`
+      INSERT INTO ${Prisma.raw(table)} (user_id, hashtag, ${Prisma.raw(id)})
+      VALUES ${Prisma.join(keep.map((v) => Prisma.sql`(${userId}, ${hashtag}, ${v})`))}
+      ON CONFLICT DO NOTHING
+    `,
+  ];
+}

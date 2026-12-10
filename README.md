@@ -77,7 +77,7 @@ queues are not imported because they do not identify their owner.
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm exec next build  # compile without applying database migrations
+pnpm exec next build --webpack  # compile without applying database migrations
 ```
 
 Building needs `DATABASE_URL`, `NEON_AUTH_BASE_URL` and a cookie secret of at least
@@ -112,6 +112,9 @@ For `pnpm rescrape`, set `NHDB_SESSION_COOKIE` to the Cookie header from a
 signed-in browser request. The command resolves the verified account from that
 session and only reads/re-scrapes its collection. `--all`, `--list`, and
 `--limit=N` are supported. `APP_URL` defaults to http://localhost:3000.
+Scraping goes through the account's registered hosts, so a production app
+needs one. Each title spends the hourly scrape budget (120); when it runs out,
+the command waits for the `Retry-After` the app sends and continues.
 
 To audit IDs saved under older URL rules without changing data:
 

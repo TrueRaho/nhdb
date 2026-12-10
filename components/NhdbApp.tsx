@@ -213,10 +213,13 @@ export default function NhdbApp({
     setFilterOpen(true);
   };
 
-  const onTagClick = (t: string) =>
-    setFilters(f => f.tags.includes(t) ? f : { ...f, tags: [...f.tags, t] });
+  // Stable identities: every GalleryCard receives onTagClick, and a new
+  // function per render would defeat its memo() — each keystroke in the
+  // search box re-rendered every card on the page.
+  const onTagClick = useCallback((t: string) =>
+    setFilters(f => f.tags.includes(t) ? f : { ...f, tags: [...f.tags, t] }), []);
 
-  const onChipClick = (groupLabel: string, val: string) => {
+  const onChipClick = useCallback((groupLabel: string, val: string) => {
     const map: Record<string, keyof Filters> = { tags: "tags", characters: "characters", parodies: "parodies", artists: "artists", groups: "groups" };
     const key = map[groupLabel] || "tags";
     setFilters(f => {
@@ -224,7 +227,7 @@ export default function NhdbApp({
       return list.includes(val) ? f : ({ ...f, [key]: [...list, val] } as Filters);
     });
     setDetailItem(null);
-  };
+  }, []);
 
   // Titles deleted this session. onRefresh consults it before committing: a
   // refresh's scrape can be in flight when the user deletes the title, and

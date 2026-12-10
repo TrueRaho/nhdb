@@ -16,7 +16,7 @@ React 19, Tailwind v4, pnpm.
 
 ```bash
 pnpm dev            # next dev — drive it via http://localhost:3000 (see gotcha below)
-pnpm build          # prisma migrate deploy && prisma generate && next build
+pnpm build          # prisma migrate deploy && prisma generate && next build --webpack
 pnpm lint           # eslint
 pnpm typecheck      # tsc --noEmit
 pnpm test           # vitest run (pnpm test:watch to iterate)
@@ -25,7 +25,12 @@ pnpm rescrape       # bulk re-scrape via the running app's /api/scrape
 ```
 
 - `pnpm rescrape` (no flags) re-scrapes only tag-less titles; `--all`, `--list`,
-  `--limit=N` are also supported. The app must be running.
+  `--limit=N` are also supported. The app must be running, and it needs
+  `NHDB_SESSION_COOKIE` (a signed-in Cookie header) plus a registered scraper
+  host in production. A 429 makes it wait for `Retry-After` and retry the same
+  title (`scripts/lib/retry-after.ts`), so `--all` pauses at the hourly budget.
+- To compile without deploying migrations: `pnpm exec next build --webpack`
+  (never plain `pnpm build` against a database you don't mean to migrate).
 - After any change to `prisma/schema.prisma`, run `pnpm prisma generate` — the
   client is generated to a **non-standard, gitignored** path (see below).
 - Tests are **vitest** (`*.test.ts(x)` next to the code). Default environment is
@@ -99,7 +104,8 @@ the unchanged fixture corpus measured 24 tags and at most 3 of any other kind.
 Before fetching, `/api/cover` charges **10,000 requests/user/UTC day** and
 **500,000 requests/deployment/UTC month**, in one transaction (both or neither).
 Failed fetches and byte-precheck denials still spend a request. A read-only
-pre-check rejects already-exhausted user/global byte counters without fetching;
+pre-check, run concurrently with that charge (a request denial still answers
+first), rejects already-exhausted user/global byte counters without fetching;
 the after-fetch byte charge remains authoritative under concurrency.
 The route caps an image at **1 MiB**, then charges its actual returned bytes
 against **3 GiB/user** and **4 GB/deployment** per UTC calendar month. Both
@@ -109,9 +115,12 @@ back to procedural art. Migration `9b_usage_budgets` adds `usage_budget`, whose
 rows reset in place, leaving migration 7's key untouched. The builders are in
 `lib/usage-budget.ts`; limits/errors are client-safe in `lib/usage-limits.ts`.
 `markRead`'s SQL is shared with DB-backed tests through `lib/read-log.ts`.
-Quota failures return HTTP 429 with Retry-After; `commitScrapedAction` returns
-`{error}` as data so Next's production error redaction cannot hide it from quick
-add, refresh or batch jobs (failed jobs keep their payload for retry).
+Quota failures return HTTP 429 with Retry-After; `commitScrapedAction` and
+`commitScrapedBatchAction` return `{error}` as data (per title, for the batch)
+so Next's production error redaction cannot hide it from quick add, refresh or
+batch jobs (failed jobs keep their payload for retry). Only an error named
+exactly `"ValidationError"` (ours) is shown as such; anything else — Prisma's
+`PrismaClientValidationError` included — becomes a generic message.
 
 The single-statement conditional upsert is what keeps
 four concurrent pool scrapes from losing updates; don't split it into a read and
@@ -259,6 +268,22 @@ matching tags, and **which invalidation API you call depends on where you are**:
 - **Route Handlers** (`app/api/scrape/route.ts`) → `revalidateTag(tag, "max")`
   (they can't call `updateTag`).
 
+`updateTag` also re-renders the calling page and ships its RSC payload back,
+and Server Actions from one client run one at a time. So "save all" goes through
+`commitScrapedBatchAction`: up to `MAX_COMMIT_BATCH` (25) titles, ≤ 512 KB of
+payload (`lib/commit-batch.ts`), written in order inside one action and
+invalidated **once** — not one action, one re-render, per title. The shared
+`invalidateTitles` in `app/actions.ts` is the one list of tags a title write
+busts; use it rather than hand-listing tags in a new action.
+
+`getDataset` is `"use cache: remote"` (Vercel Runtime Cache; the default
+in-memory handler where none exists, e.g. `pnpm dev`). Every `/` render reads
+it, and per-instance memory on serverless missed most of the time. Everything
+else stays in-memory on purpose: Hobby's Runtime Cache counts 8 KB read/write
+units per month across all projects and caps an item at 2 MB, and
+`getGhostIndex` is both large and rewritten after every commit. Before moving
+another read to remote, check its entry size and how often it is invalidated.
+
 `getStats(userId, timeZone)` takes the **viewer's IANA zone** (the client passes
 `Intl.DateTimeFormat().resolvedOptions().timeZone`; it is part of the cache
 key, and an unknown zone falls back to UTC). It has to: `read_at`/`created_at`
@@ -284,6 +309,17 @@ it alone.
 (`hashMix`), not SQL `random()`, because `"use cache"` would freeze a SQL random
 ordering. The client sends a fresh `seed` per new query and reuses it for "load
 more" so pages don't overlap.
+
+`sortField: "tag-count"` is ordered in app code too, from a `COUNT(*) …
+WHERE user_id = … GROUP BY hashtag` over `titlestotags`. Prisma's
+`orderBy: { tags: { _count } }` aggregates the join table for **every** user
+(`WHERE 1=1 GROUP BY …`) and leaves pushing the owner filter into it to the
+planner. Untagged titles count 0; ties break by hashtag desc (pinned in
+`lib/titles.test.ts`).
+
+Relation lists in `titleInclude` are ordered by entity id: without an
+`ORDER BY`, Postgres returns a card's tags in whatever order the plan produces,
+so a re-scrape or a different plan could reshuffle them.
 
 ### Tag suggestions ("related tags")
 
@@ -441,7 +477,13 @@ nhentai has run against a live site for long; the generic reader is measured
 against the fixture corpus — see SCRAPER.md "Verification status".
 
 Both are lazily imported so proxy-mode Vercel never loads their native binaries;
-they're also listed in `serverExternalPackages` in `next.config.ts`.
+they're also listed in `serverExternalPackages` in `next.config.ts`. Lazy import
+alone did not keep them out of the **deployed bundle**: the output-file tracer
+followed `/api/scrape`'s dev-only in-process path and packed @sparticuz/chromium
+and impit binaries (~78 of 85 MB). `outputFileTracingExcludes` drops
+chromium/impit/playwright/puppeteer-extra from that route; in production the
+in-process path is unreachable (no host → 409 before any scrape). If that ever
+changes, the excludes must go with it.
 
 The scraper can't run on Vercel (no Chromium), so `app/api/scrape/route.ts` is a
 **proxy** to external scraper hosts, tried in order:
@@ -478,12 +520,20 @@ trigger's `OLD TABLE` transition table and recomputes the counts).
 **Orphan-entity cleanup** — entities (artists/groups/characters/parodies/tags)
 left with zero titles are removed by **deferred constraint triggers** on the five
 join tables (migration 4). They are `DEFERRABLE INITIALLY DEFERRED` (fire at
-COMMIT) *on purpose*: `upsertScrapedTitle` re-scrapes by delete+recreating a
-title's join rows in one transaction, and an *immediate* trigger would delete an
-entity the instant its old link was removed, so the re-insert would FK-violate.
-Deferring to commit lets a re-referenced entity survive (only genuine orphans go)
-and also cleans up entities dropped on re-scrape, which the old app-side cleanup
-missed.
+COMMIT) *on purpose*: a re-scrape removes a title's dropped links before its
+transaction ends, and an *immediate* trigger would delete an entity the instant
+its last link went, even if the same transaction links it again. Deferring to
+commit lets a re-referenced entity survive (only genuine orphans go) and also
+cleans up entities dropped on re-scrape, which the old app-side cleanup missed.
+
+`upsertScrapedTitle` relinks by **diff**, not delete + recreate
+(`relinkSql` in `lib/title-upsert.ts`): per join table, one `DELETE … AND id NOT
+IN (new ids)` and one `INSERT … ON CONFLICT DO NOTHING`. The stat triggers
+recompute every title sharing a touched tag, so delete + recreate made a
+no-change re-scrape rewrite `avg_tag_value` across much of the collection. An
+unchanged link now touches nothing: `DO NOTHING` rows are absent from the
+`NEW TABLE` transition table. `prisma/migration.test.ts` pins counts, `xmin`
+stability and the orphan sweep on a real Postgres.
 
 The triggers are `AFTER DELETE` **on the join tables**, so they only ever fire
 for an entity that *had* a link and lost it — rows already orphaned when
@@ -525,8 +575,9 @@ reads the old shape. 9a is the model.
 **Concurrency contract**: the stat triggers (migration 3) recompute
 `tags.title_count` with `COUNT(*)` under READ COMMITTED — concurrent writing
 transactions can overwrite each other's counts. The app therefore keeps writes
-serialized: `commitReady` commits one title at a time, and entity upserts run
-*inside* the `upsertScrapedTitle` transaction. Don't parallelize either without
+serialized: `commitReady` sends one batch at a time and the batch action writes
+its titles one after another, and entity upserts run *inside* the
+`upsertScrapedTitle` transaction. Don't parallelize either without
 first making the triggers delta-based.
 
 ### Data flow & frontend
@@ -585,6 +636,14 @@ first making the triggers delta-based.
   client-only (`components/SwipeEntry.tsx`) because it reads storage on setup.
 - `SpeedInsights`/`Analytics` live in `app/page.tsx`, **not** the root layout,
   so `/add/<id>` ships neither script.
+- The auth SDK (better-auth, `@neondatabase/auth`, zod, nanostores; ~96 KB gzip)
+  is kept out of the gallery's initial JS: `AccountControls` loads the
+  cross-tab session watch (`components/SessionWatch.tsx`) with
+  `dynamic(..., { ssr: false })`, and `SignOutButton` imports the client on
+  click. A static `import { authClient }` in anything `/` renders brings it back.
+- `onTagClick`/`onChipClick` in `NhdbApp` are `useCallback`s because every
+  `GalleryCard` (a `memo`) receives one; an inline function re-renders the whole
+  grid on each keystroke in the search box.
 - `alterName` is a **user-managed** custom title; the scraper never writes it,
   on create or re-scrape.
 

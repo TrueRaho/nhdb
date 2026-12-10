@@ -6,8 +6,9 @@ import type { ScrapeVia } from "../lib/scraper";
 import { scrapedRef, type ScrapeResult } from "../lib/scrape-payload";
 import { parseInputs, refKey } from "../lib/sources";
 import { scrapedToItem } from "../lib/mappers";
-import { commitScrapedAction, findExistingTitlesAction } from "../app/actions";
+import { commitScrapedBatchAction, findExistingTitlesAction, type CommitOutcome } from "../app/actions";
 import { NO_SCRAPER_HOST, NO_SCRAPER_HOST_MESSAGE } from "../lib/scraper-config";
+import { commitBatches } from "../lib/commit-batch";
 
 export type ScrapeJobStatus = "scraping" | "ready" | "duplicate" | "error";
 
@@ -438,22 +439,28 @@ function UserScrapeJobsProvider({ userId, children }: { userId: string; children
     const ready = jobs.filter((j) => j.status === "ready" && j.raw);
     if (ready.length === 0) return { saved: [] as Item[], failedMsg: null };
 
-    // Commits run one at a time ON PURPOSE. The DB stat triggers (migration
+    // Commits are serialized ON PURPOSE. The DB stat triggers (migration
     // 3_avg_tag_value) recompute tags.title_count with COUNT(*) — a
     // READ-COMMITTED recompute, so concurrent transactions touching the same
-    // tag can overwrite each other's counts. This client is the only writer,
-    // which makes serializing here a complete fix; a 40-title batch trades a
-    // few extra seconds of "saving…" for counts that stay correct.
+    // tag can overwrite each other's counts. The batches go out one after
+    // another, and the Server Action writes the titles inside a batch one at a
+    // time too (lib/commit-batch.ts says why it batches at all: one page
+    // re-render per batch instead of one per title).
     const saved: Item[] = [];
     const failed: Error[] = [];
-    for (const j of ready) {
+    for (const batch of commitBatches(ready, (j) => JSON.stringify(j.raw).length)) {
+      let outcomes: CommitOutcome[];
       try {
-        const result = await commitScrapedAction(j.raw!);
-        if ("error" in result) throw new Error(result.error);
-        saved.push(result);
+        outcomes = await commitScrapedBatchAction(batch.map((j) => j.raw!));
       } catch (e) {
-        failed.push(new Error(`${j.item ? itemLabel(j.item) : j.input}: ${e instanceof Error ? e.message : "save failed"}`));
+        const error = e instanceof Error ? e.message : "save failed";
+        outcomes = batch.map(() => ({ error }));
       }
+      batch.forEach((j, i) => {
+        const outcome = outcomes[i] ?? { error: "save failed" };
+        if ("item" in outcome) saved.push(outcome.item);
+        else failed.push(new Error(`${j.item ? itemLabel(j.item) : j.input}: ${outcome.error}`));
+      });
     }
     // By ref, not hashtag: a preview of another site's title has no hashtag
     // (0) until the save hands one out.

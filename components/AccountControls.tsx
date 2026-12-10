@@ -1,22 +1,15 @@
 "use client";
 
-import { useEffect } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
-import { authClient } from "@/lib/auth/client";
-import { SIGN_IN_PATH } from "@/lib/auth/paths";
 import { identityPalette, seedFromString } from "@/lib/cover-art";
 import { SignOutButton } from "./SignOutButton";
 
-export function AccountControls({ userId, email }: { userId: string; email: string }) {
-  const session = authClient.useSession();
-  const currentUserId = session.data?.user.id;
-  useEffect(() => {
-    // Better Auth broadcasts session changes across tabs. Reload on account
-    // changes to discard the previous user's collection and pending UI state.
-    if (session.isPending || session.error || currentUserId === userId) return;
-    window.location.replace(currentUserId ? "/" : SIGN_IN_PATH);
-  }, [session.isPending, session.error, currentUserId, userId]);
+// The auth SDK stays out of the gallery's initial JS: the cross-tab session
+// watch loads after hydration, and SignOutButton imports the client on click.
+const SessionWatch = dynamic(() => import("./SessionWatch"), { ssr: false });
 
+export function AccountControls({ userId, email }: { userId: string; email: string }) {
   // Same colour as the avatar on /account, so the chip reads as "you".
   const [a, b] = identityPalette(seedFromString(email));
 
@@ -40,6 +33,7 @@ export function AccountControls({ userId, email }: { userId: string; email: stri
         <span className="sr-only">— account settings</span>
       </Link>
       <SignOutButton />
+      <SessionWatch userId={userId} />
     </div>
   );
 }

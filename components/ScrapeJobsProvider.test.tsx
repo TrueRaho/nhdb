@@ -8,11 +8,25 @@ import { parseTitleRef, type TitleRef } from "../lib/sources";
 const STORAGE_KEY = "nhdb.scrapeJobs.v3:user-a";
 
 // Server actions go through the network in the real app — stub the module.
+// The batch action answers one outcome per payload, in order.
 vi.mock("../app/actions", () => ({
   findExistingTitlesAction: vi.fn(async () => []),
-  commitScrapedAction: vi.fn(async (raw: { source_id: string }) => saved(Number(raw.source_id))),
+  commitScrapedBatchAction: vi.fn(async (raws: { source_id: string }[]) =>
+    raws.map((raw) => ({ item: saved(Number(raw.source_id)) }))),
 }));
-import { commitScrapedAction, findExistingTitlesAction } from "../app/actions";
+import { commitScrapedBatchAction, findExistingTitlesAction } from "../app/actions";
+
+// Batches are cut by lib/commit-batch.ts; a test can shrink them to one title
+// each to watch the batches go out one after another.
+const batching = vi.hoisted(() => ({ maxCount: undefined as number | undefined }));
+vi.mock("../lib/commit-batch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/commit-batch")>();
+  return {
+    ...actual,
+    commitBatches: <T,>(items: readonly T[], sizeOf: (item: T) => number) =>
+      actual.commitBatches(items, sizeOf, batching.maxCount),
+  };
+});
 
 // What the actions hand back for a stored nhentai title (only the fields the
 // provider reads). Hoisted: the vi.mock factory above runs before this line.
@@ -189,16 +203,16 @@ describe("scrape pool", () => {
         item: expect.objectContaining({ hashtag: 0, source: "somesite.org", url: "https://www.somesite.org/gallery/42/" }),
       }),
     ]));
-    vi.mocked(commitScrapedAction).mockResolvedValueOnce(
-      { hashtag: 1_000_000_003, source: "somesite.org", sourceId: "42", url: "https://www.somesite.org/gallery/42/" } as never,
-    );
+    vi.mocked(commitScrapedBatchAction).mockResolvedValueOnce([
+      { item: { hashtag: 1_000_000_003, source: "somesite.org", sourceId: "42", url: "https://www.somesite.org/gallery/42/" } as never },
+    ]);
     await act(async () => {
       await probe.ctx.commitReady();
     });
     // The payload goes back with its address, which the write boundary re-checks.
-    expect(commitScrapedAction).toHaveBeenCalledWith(
+    expect(commitScrapedBatchAction).toHaveBeenCalledWith([
       expect.objectContaining({ source: "somesite.org", source_id: "42", url: "https://www.somesite.org/gallery/42/" }),
-    );
+    ]);
     expect(probe.ctx.jobs).toEqual([]);
   });
 
@@ -212,9 +226,9 @@ describe("scrape pool", () => {
     await waitFor(() => expect(probe.ctx.jobs).toEqual([
       expect.objectContaining({ key: "hitomi:1234567", status: "ready", item: expect.objectContaining({ hashtag: 0 }) }),
     ]));
-    vi.mocked(commitScrapedAction).mockResolvedValueOnce(
-      { hashtag: 1_000_000_001, source: "hitomi", sourceId: "1234567" } as never,
-    );
+    vi.mocked(commitScrapedBatchAction).mockResolvedValueOnce([
+      { item: { hashtag: 1_000_000_001, source: "hitomi", sourceId: "1234567" } as never },
+    ]);
     await act(async () => {
       await probe.ctx.commitReady();
     });
@@ -361,50 +375,58 @@ describe("scrape pool", () => {
     await act(async () => {
       result = await probe.ctx.commitReady();
     });
-    expect(vi.mocked(commitScrapedAction)).toHaveBeenCalledTimes(2);
+    // One round trip for the whole list, payloads in job order.
+    expect(vi.mocked(commitScrapedBatchAction)).toHaveBeenCalledOnce();
+    expect(vi.mocked(commitScrapedBatchAction).mock.calls[0][0].map((r) => r.source_id).sort()).toEqual(["111111", "222222"]);
     expect(result!.saved.map((s) => s.hashtag).sort()).toEqual([111111, 222222]);
     expect(result!.failedMsg).toBeNull();
     expect(probe.ctx.jobs).toEqual([]);
   });
 
-  it("commits strictly one at a time — concurrent commits race the DB stat triggers", async () => {
+  it("sends batches strictly one at a time — concurrent commits race the DB stat triggers", async () => {
     // The COUNT(*)-recompute triggers on titlestotags lose updates under
-    // concurrent transactions; serialized commits are the fix. Gate the first
-    // commit and assert the second doesn't start until it resolves.
+    // concurrent transactions; serialized commits are the fix. With one title
+    // per batch, gate the first batch and assert the second doesn't start
+    // until it resolves.
+    batching.maxCount = 1;
     let releaseFirst!: () => void;
     const gate = new Promise<void>((r) => { releaseFirst = r; });
-    vi.mocked(commitScrapedAction)
-      .mockImplementationOnce(async (raw: { source_id: string }) => {
+    const answer = (raws: { source_id: string }[]) => raws.map((raw) => ({ item: saved(Number(raw.source_id)) }));
+    vi.mocked(commitScrapedBatchAction)
+      .mockImplementationOnce(async (raws) => {
         await gate;
-        return saved(Number(raw.source_id));
+        return answer(raws);
       })
-      .mockImplementationOnce(async (raw: { source_id: string }) => saved(Number(raw.source_id)));
+      .mockImplementationOnce(async (raws) => answer(raws));
 
-    const f = gatedFetch();
-    mount();
-    await act(async () => probe.ctx.startScrape("111111 222222"));
-    for (const p of [...f.pending]) await act(async () => f.ok(p));
-    await waitFor(() => expect(probe.ctx.readyCount).toBe(2));
+    try {
+      const f = gatedFetch();
+      mount();
+      await act(async () => probe.ctx.startScrape("111111 222222"));
+      for (const p of [...f.pending]) await act(async () => f.ok(p));
+      await waitFor(() => expect(probe.ctx.readyCount).toBe(2));
 
-    let done = false;
-    let commitPromise!: Promise<unknown>;
-    await act(async () => {
-      commitPromise = probe.ctx.commitReady().then((r) => { done = true; return r; });
-      await Promise.resolve(); // give the first commit a chance to start
-    });
-    expect(vi.mocked(commitScrapedAction)).toHaveBeenCalledTimes(1); // second waits
-    expect(done).toBe(false);
-    await act(async () => {
-      releaseFirst();
-      await commitPromise;
-    });
-    expect(vi.mocked(commitScrapedAction)).toHaveBeenCalledTimes(2);
+      let done = false;
+      let commitPromise!: Promise<unknown>;
+      await act(async () => {
+        commitPromise = probe.ctx.commitReady().then((r) => { done = true; return r; });
+        await Promise.resolve(); // give the first batch a chance to start
+      });
+      expect(vi.mocked(commitScrapedBatchAction)).toHaveBeenCalledTimes(1); // second waits
+      expect(done).toBe(false);
+      await act(async () => {
+        releaseFirst();
+        await commitPromise;
+      });
+      expect(vi.mocked(commitScrapedBatchAction)).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(commitScrapedBatchAction).mock.calls.map(([raws]) => raws.length)).toEqual([1, 1]);
+    } finally {
+      batching.maxCount = undefined;
+    }
   });
 
   it("keeps a ready job whose commit failed so a retry can still save it", async () => {
-    vi.mocked(commitScrapedAction)
-      .mockResolvedValueOnce(saved(111111))
-      .mockRejectedValueOnce(new Error("db down"));
+    vi.mocked(commitScrapedBatchAction).mockResolvedValueOnce([{ item: saved(111111) }, { error: "db down" }]);
     const f = gatedFetch();
     mount();
     await act(async () => probe.ctx.startScrape("111111 222222"));
@@ -419,10 +441,30 @@ describe("scrape pool", () => {
     expect(result!.failedMsg).toMatch(/db down/);
     expect(probe.ctx.jobs).toEqual([expect.objectContaining({ key: "nhentai:222222", status: "ready" })]);
   });
+
+  it("keeps every job of a batch whose save could not be sent at all", async () => {
+    vi.mocked(commitScrapedBatchAction).mockRejectedValueOnce(new Error("network down"));
+    const f = gatedFetch();
+    mount();
+    await act(async () => probe.ctx.startScrape("111111 222222"));
+    for (const p of [...f.pending]) await act(async () => f.ok(p));
+    await waitFor(() => expect(probe.ctx.readyCount).toBe(2));
+
+    let result: Awaited<ReturnType<typeof probe.ctx.commitReady>>;
+    await act(async () => {
+      result = await probe.ctx.commitReady();
+    });
+    expect(result!.saved).toEqual([]);
+    expect(result!.failedMsg).toMatch(/#111111: network down · #222222: network down/);
+    expect(probe.ctx.jobs.map((j) => [j.key, j.status]).sort()).toEqual([
+      ["nhentai:111111", "ready"],
+      ["nhentai:222222", "ready"],
+    ]);
+  });
 });
 
 it("keeps a quota-denied job ready and reports its exact error visibly", async () => {
-  vi.mocked(commitScrapedAction).mockResolvedValueOnce({ error: "New-title limit reached (240/hour). Try again later." });
+  vi.mocked(commitScrapedBatchAction).mockResolvedValueOnce([{ error: "New-title limit reached (240/hour). Try again later." }]);
   const f = gatedFetch();
   mount();
   await act(async () => probe.ctx.startScrape("111111"));

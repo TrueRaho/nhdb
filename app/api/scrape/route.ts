@@ -189,10 +189,13 @@ function invalidateAfterUpsert(userId: string, hashtag: number) {
   revalidateTag(similarAnyTag(userId), "max");
 }
 
-// upsertScrapedTitle validates the payload at the write boundary and throws a
-// named validation error on malformed input — map those to 400, not 500.
+// parseScrapePayload (lib/scrape-payload.ts) throws ScrapePayloadError, named
+// exactly "ValidationError", on malformed input — map that to 400, not 500.
+// An exact match, not a pattern: Prisma's PrismaClientValidationError also
+// says "validation", and its message describes the query, which a 400 would
+// hand to the client verbatim.
 function isValidationError(e: unknown): e is Error {
-  return e instanceof Error && /invalid|validation/i.test(e.name);
+  return e instanceof Error && e.name === "ValidationError";
 }
 
 function quotaResponse(error: UsageLimitError) {
@@ -232,9 +235,13 @@ export async function POST(req: Request) {
 
   if (body.scraped && body.persist !== false) {
     try {
-      const saved = await upsertScrapedTitle(userId, body.scraped);
+      // Parsed here as well as at the write boundary, so the answer echoes
+      // what was stored (cleaned names, off-site links dropped), never the
+      // client's raw object back to it.
+      const scraped = parseScrapePayload(body.scraped);
+      const saved = await upsertScrapedTitle(userId, scraped);
       invalidateAfterUpsert(userId, saved.hashtag);
-      return NextResponse.json({ scraped: body.scraped, saved });
+      return NextResponse.json({ scraped, saved });
     } catch (e) {
       if (e instanceof UsageLimitError) return quotaResponse(e);
       if (isValidationError(e)) {

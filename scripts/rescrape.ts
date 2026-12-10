@@ -1,6 +1,6 @@
 // Bulk re-scrape of titles through the running app's /api/scrape, so DB writes
 // and Next cache invalidation happen in one place. The app must be running
-// (pnpm dev / pnpm start), with Playwright locally or SCRAPER_SERVICE_URL set.
+// (pnpm dev / pnpm start; APP_URL, default http://localhost:3000).
 //
 // Usage:
 //   pnpm rescrape               # only titles with zero tags (likely broken scrapes)
@@ -8,10 +8,20 @@
 //   pnpm rescrape --list        # print targets without scraping
 //   pnpm rescrape --limit=20    # cap the number of titles processed
 //
-// Set NHDB_SESSION_COOKIE to your signed-in browser Cookie header.
+// Required: NHDB_SESSION_COOKIE, your signed-in browser's Cookie header — the
+// titles re-scraped are that account's — and DATABASE_URL, which the target
+// list is read from.
+// The scrape runs on the account's own scraper hosts (registered on /account).
+// A production build ignores SCRAPER_SERVICE_URL*, so a production app needs
+// a registered host; under `pnpm dev` with none, the env vars (or, failing
+// those, the in-process scraper) stand in.
+// Each scrape spends the account's scrape budget (120/hour). On a 429 the
+// script waits for Retry-After and tries the same title again, so a long
+// --all run pauses at the limit instead of failing every title after it.
 // Set VERCEL_AUTOMATION_BYPASS_SECRET when APP_URL targets a Vercel deployment with Deployment Protection.
 import { config } from "dotenv";
 import { neon } from "@neondatabase/serverless";
+import { retryAfterMs } from "./lib/retry-after";
 
 config({ path: [".env.local", ".env"], quiet: true });
 
@@ -23,6 +33,12 @@ const bypassHeaders: Record<string, string> = BYPASS_SECRET
   : {};
 const DELAY_MS = 2500;
 const REQUEST_TIMEOUT_MS = 60_000; // one hung route must not stall the whole loop
+// A title still refused after this many budget waits is counted as failed:
+// something other than the hourly window is saying no.
+const MAX_WAITS_PER_TITLE = 3;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const duration = (ms: number) => ms >= 60_000 ? `${Math.ceil(ms / 60_000)} min` : `${Math.ceil(ms / 1000)} s`;
 
 const args = process.argv.slice(2);
 const all = args.includes("--all");
@@ -73,25 +89,33 @@ async function main() {
 
   let ok = 0, fail = 0;
   for (const [i, r] of targets.entries()) {
+    const label = `[${i + 1}/${targets.length}] ${ref(r)}`;
     try {
-      const res = await fetch(`${APP_URL}/api/scrape`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...bypassHeaders, Cookie: cookie },
-        redirect: "error",
-        body: JSON.stringify({ input: ref(r), persist: true }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      if (!res.ok) {
+      for (let waits = 0; ; waits++) {
+        const res = await fetch(`${APP_URL}/api/scrape`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...bypassHeaders, Cookie: cookie },
+          redirect: "error",
+          body: JSON.stringify({ input: ref(r), persist: true }),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        if (res.ok) break;
         const err = await res.json().catch(() => ({}));
+        if (res.status === 429 && waits < MAX_WAITS_PER_TITLE) {
+          const ms = retryAfterMs(res.headers.get("retry-after"));
+          console.log(`… ${label}: ${err.error ?? "rate limited"} Waiting ${duration(ms)}, then retrying.`);
+          await sleep(ms);
+          continue;
+        }
         throw new Error(`HTTP ${res.status} ${err.error ?? ""}`.trim());
       }
       ok++;
-      console.log(`✓ [${i + 1}/${targets.length}] ${ref(r)}  ${r.title_name}`);
+      console.log(`✓ ${label}  ${r.title_name}`);
     } catch (e) {
       fail++;
-      console.error(`✗ [${i + 1}/${targets.length}] ${ref(r)}: ${e instanceof Error ? e.message : e}`);
+      console.error(`✗ ${label}: ${e instanceof Error ? e.message : e}`);
     }
-    if (i < targets.length - 1) await new Promise((s) => setTimeout(s, DELAY_MS));
+    if (i < targets.length - 1) await sleep(DELAY_MS);
   }
   console.log(`done: ${ok} updated, ${fail} failed`);
   if (fail) process.exitCode = 1;
