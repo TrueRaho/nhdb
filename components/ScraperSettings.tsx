@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { saveScraperEndpointsAction } from "@/app/account/actions";
 import type { ScraperEndpointView } from "@/lib/scraper-endpoints";
 import { cn } from "@/lib/utils";
+import { FieldBlock, inputClass } from "./FieldBlock";
 
 /**
  * A row being edited.
@@ -45,11 +46,6 @@ function rowTitle(row: Row): string {
 }
 
 const FOCUS_RING = "outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent focus-visible:ring-offset-2 focus-visible:ring-offset-nh-bg";
-
-// 16px on phones (iOS zooms into smaller inputs on focus); the md: size must be
-// restated or the Input primitive's md:text-sm wins.
-export const inputClass =
-  "h-10 rounded-lg border-nh-border bg-nh-input px-3 font-mono text-base text-nh-text-1 placeholder:text-nh-text-3 focus-visible:border-nh-accent focus-visible:ring-nh-accent/30 md:text-[13px]";
 
 export function ScraperSettings({
   initialEndpoints, limit, secretStorageReady,
@@ -374,24 +370,6 @@ function ChainNode({ primary, dashed, tail, children }: { primary: boolean; dash
       </span>
       {/* -mb-4 runs the line through the row gap into the next node's top padding. */}
       {tail && <span className="-mb-4 w-px flex-1 bg-linear-to-b from-nh-border-strong to-nh-border" />}
-    </div>
-  );
-}
-
-export function FieldBlock({ htmlFor, label, hint, className, children }: {
-  /** Omitted when the block shows a stored value rather than an input. */
-  htmlFor?: string;
-  label: string;
-  hint?: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  const labelClass = "font-mono text-[10px] tracking-[0.14em] text-nh-text-3 uppercase";
-  return (
-    <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
-      {htmlFor ? <label htmlFor={htmlFor} className={labelClass}>{label}</label> : <span className={labelClass}>{label}</span>}
-      {children}
-      {hint && htmlFor && <p id={`${htmlFor}-hint`} className="text-xs leading-relaxed text-nh-text-3">{hint}</p>}
     </div>
   );
 }

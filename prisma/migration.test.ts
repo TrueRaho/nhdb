@@ -191,6 +191,9 @@ describe.skipIf(!databaseUrl)("multi-user PostgreSQL migration", { timeout: DB_T
         VALUES ('user-a', 0, 'https://a.example', 'encrypted-a'), ('other', 0, 'https://b.example', 'encrypted-b');
       INSERT INTO api_keys (user_id, source, key_enc)
         VALUES ('user-a', 'nhentai', 'encrypted-a'), ('other', 'nhentai', 'encrypted-b');
+      INSERT INTO favorites (user_id, kind, name, links)
+        VALUES ('user-a', 'artists', 'quill hoza', '{https://a.example/artist/quill-hoza/}'),
+               ('other', 'tags', 'glasses', '{}');
       INSERT INTO scrape_budget (user_id, window_at, used) VALUES ('user-a', NOW(), 3), ('other', NOW(), 4);
       INSERT INTO usage_budget (kind, user_id, window_at, used) VALUES
         ('export', 'user-a', NOW(), 20), ('read', 'user-a', NOW(), 2), ('commit', 'other', NOW(), 3),

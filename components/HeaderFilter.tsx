@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { BarChart3, Layers, Plus, Search, SlidersHorizontal, X, Clock, Eye, BookOpen, Shuffle, ArrowUpDown, Gauge } from "lucide-react";
+import { ArrowUpDown, BarChart3, BookOpen, Clock, Eye, Gauge, Layers, Plus, Search, Shuffle, SlidersHorizontal, Star, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -148,6 +148,15 @@ export function GalleryHeader({ search, setSearch, onAdd, onStats, statsActive, 
           <span className="text-nh-accent">db</span>
         </div>
         <div className="flex-1" />
+        {/* Favourite artists, tags… with their pages on any site (/favorites). */}
+        <Link
+          href="/favorites"
+          prefetch={false}
+          aria-label="Favorites"
+          className="grid size-8 place-items-center rounded-lg bg-nh-input text-nh-text-2 hover:bg-nh-input/80"
+        >
+          <Star className="size-4" />
+        </Link>
         {/* The swipe deck (/swipe): the titles still without a name, one cover at a time. */}
         <Link
           href="/swipe"

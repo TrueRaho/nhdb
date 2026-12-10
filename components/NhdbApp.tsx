@@ -11,6 +11,8 @@ import {
   deleteTitleAction, markReadAction, updateAlterNameAction, queryTitlesAction, commitScrapedAction,
 } from "../app/actions";
 import type { DatasetPayload } from "../lib/titles";
+import { setFavoriteAction } from "../app/favorites/actions";
+import { FILTER_PARAM, favoriteKey, readFilterParam, type FavoriteKind } from "../lib/favorite";
 
 const DetailModal = dynamic(() => import("./DetailModal").then((m) => ({ default: m.DetailModal })), { ssr: false });
 const AddModal = dynamic(() => import("./AddModal").then((m) => ({ default: m.AddModal })), { ssr: false });
@@ -94,13 +96,15 @@ function datasetFromPayload(d: DatasetPayload): Dataset {
 }
 
 export default function NhdbApp({
-  userId, initialItems, initialTotal, dataset: datasetPayload, pageSize,
+  userId, initialItems, initialTotal, dataset: datasetPayload, pageSize, favoriteKeys,
 }: {
   userId: string;
   initialItems: Item[];
   initialTotal: number;
   dataset: DatasetPayload;
   pageSize: number;
+  /** favoriteKey strings of the user's favourite names, for the stars in a title's details. */
+  favoriteKeys: string[];
 }) {
   const dataset = useMemo(() => datasetFromPayload(datasetPayload), [datasetPayload]);
   const totalEver = datasetPayload.total;
@@ -122,6 +126,66 @@ export default function NhdbApp({
   const [queryError, setQueryError] = useState(false);
   const queryIdRef = useRef(0);
   const viewport = useViewport();
+  const [favorites, setFavorites] = useState<ReadonlySet<string>>(() => new Set(favoriteKeys));
+  // Stars the server has not answered yet, by key; the entry is the click's own,
+  // so only the latest click on a star settles it.
+  const starsInFlight = useRef(new Map<string, { on: boolean }>());
+
+  // Follow the server's list when it changes: a favourite removed on
+  // /favorites comes back here as a new prop (the route stays mounted, see
+  // CLAUDE.md, <Activity>). Every action re-renders this page, so a list can
+  // land while a star is still in flight; that star keeps what was clicked.
+  const favoritesSig = JSON.stringify(favoriteKeys);
+  useEffect(() => {
+    const next = new Set<string>(JSON.parse(favoritesSig));
+    for (const [key, { on }] of starsInFlight.current) {
+      if (on) next.add(key);
+      else next.delete(key);
+    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- following an external input (the server's list)
+    setFavorites((prev) => (prev.size === next.size && [...next].every((k) => prev.has(k)) ? prev : next));
+  }, [favoritesSig]);
+
+  // The star in a title's details. Shown at once, undone if the server says no
+  // (the favourites cap, a dropped connection).
+  const onFavorite = useCallback((kind: FavoriteKind, name: string, on: boolean) => {
+    const key = favoriteKey(kind, name);
+    const click = { on };
+    starsInFlight.current.set(key, click);
+    const show = (value: boolean) => setFavorites((prev) => {
+      const next = new Set(prev);
+      if (value) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+    show(on);
+    const settle = (ok: boolean) => {
+      if (starsInFlight.current.get(key) !== click) return; // a later click on this star decides
+      starsInFlight.current.delete(key);
+      if (!ok) show(!on);
+    };
+    setFavoriteAction(kind, name, on).then((result) => settle(result.ok), () => settle(false));
+  }, []);
+
+  // /?filter=<kind>:<name> — "N titles in your collection" on /favorites —
+  // opens the gallery on that one name, from a clean slate, and leaves the
+  // address so a reload does not re-apply it. An effect, not a state
+  // initialiser: the route stays mounted when left (see CLAUDE.md, <Activity>),
+  // and effects are what run again when it is shown.
+  useEffect(() => {
+    const wanted = readFilterParam(window.location.search);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has(FILTER_PARAM)) return;
+    url.searchParams.delete(FILTER_PARAM);
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    if (!wanted) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- applying an external input (the address) once
+    setFilters({ ...defaultFilters(datasetPayload.pageMin, datasetPayload.pageMax), [wanted.kind]: [wanted.name] });
+    setSearchInput("");
+    setSearch("");
+    setDetailItem(null);
+    setView("gallery");
+  }, [datasetPayload.pageMin, datasetPayload.pageMax]);
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -361,6 +425,7 @@ export default function NhdbApp({
           view={view} setView={setView}
           onTagClick={onTagClick} onChipClick={onChipClick} onDelete={onDelete} onRead={onRead}
           onAlterName={onAlterName} onRefresh={onRefresh}
+          favorites={favorites} onFavorite={onFavorite}
           recentAdds={recentAdds} density="comfortable" onAddItems={onAddItems}
           loading={loading} onLoadMore={onLoadMore} queryError={queryError}
         />
@@ -440,6 +505,8 @@ export default function NhdbApp({
         onOpen={setDetailItem}
         onAlterName={onAlterName}
         onRefresh={onRefresh}
+        favorites={favorites}
+        onFavorite={onFavorite}
       />
       <AddModal open={addOpen} onClose={() => setAddOpen(false)} recentAdds={recentAdds} onAdd={onAddItems} />
     </div>

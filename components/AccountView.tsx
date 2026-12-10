@@ -1,58 +1,21 @@
-import type { CSSProperties, ReactNode } from "react";
-import Link from "next/link";
-import { ArrowLeft, BadgeCheck } from "lucide-react";
+import type { ReactNode } from "react";
+import { BadgeCheck } from "lucide-react";
+import { PageFrame } from "./PageFrame";
 import { identityPalette, seedFromString } from "@/lib/cover-art";
 import type { ScraperEndpointView } from "@/lib/scraper-endpoints";
 import { ScraperSettings } from "./ScraperSettings";
 import { ApiKeySettings } from "./ApiKeySettings";
 import { SignOutButton } from "./SignOutButton";
-import { Wordmark } from "./Wordmark";
 import { DeleteAccount } from "./DeleteAccount";
 import { EXPORT_LIMIT } from "@/lib/usage-limits";
 
 // Presentation only: the page resolves the session and the endpoint list and
 // hands them in, so nothing here reads cookies or the database.
 
-// Tertiary text at the app-wide 0.45 alpha measures ~4.1:1 here; 0.55 clears
-// WCAG AA on every surface this page uses.
-const AA_TEXT = { "--nh-text-3": "rgba(241, 241, 243, 0.55)" } as CSSProperties;
-
 const FOCUS_RING = "outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent focus-visible:ring-offset-2 focus-visible:ring-offset-nh-bg";
 
 export function AccountFrame({ children }: { children: ReactNode }) {
-  return (
-    <div style={AA_TEXT} className="min-h-dvh bg-nh-bg text-nh-text-1">
-      <header
-        className="sticky top-0 z-30 border-b border-nh-border"
-        style={{ background: "var(--nh-bg-blur)", backdropFilter: "blur(14px) saturate(160%)" }}
-      >
-        {/* Full width, like the library header, so the logo does not move
-            between the two screens. */}
-        <div className="flex h-14 items-center gap-3 px-4 lg:px-6">
-          {/* prefetch={false}: the library route is the heavy bundle; leaving
-              settings is a deliberate click, not something to pay for up front. */}
-          <Link href="/" prefetch={false} aria-label="nhdb — back to the library" className={`rounded-md ${FOCUS_RING}`}>
-            <Wordmark size={22} />
-          </Link>
-          <span aria-hidden className="font-mono text-[11px] text-nh-text-3">/</span>
-          <h1 className="font-mono text-[11px] font-semibold tracking-wider text-nh-text-2 uppercase">account</h1>
-          <span className="flex-1" />
-          <Link
-            href="/"
-            prefetch={false}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border border-nh-border px-3 font-mono text-[11px] tracking-wide text-nh-text-2 hover:border-nh-border-strong hover:text-nh-text-1 pointer-coarse:h-10 ${FOCUS_RING}`}
-          >
-            <ArrowLeft className="size-3.5" /> library
-          </Link>
-        </div>
-      </header>
-      {/* Scroll margins keep a keyboard-focused control clear of the sticky
-          header above and the sticky save bar below. */}
-      <main className="mx-auto max-w-3xl px-4 pt-8 pb-16 [&_:is(a,button,input)]:scroll-mt-20 [&_:is(a,button,input)]:scroll-mb-24">
-        {children}
-      </main>
-    </div>
-  );
+  return <PageFrame title="account">{children}</PageFrame>;
 }
 
 export function AccountView({

@@ -2,10 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import { BookOpen, Eye, ExternalLink, Pencil, RefreshCw, Trash2, X } from "lucide-react";
+import { BookOpen, Eye, ExternalLink, Pencil, RefreshCw, Star, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { NhCover } from "./Primitives";
 import { daysAgoLabel } from "../lib/utils";
 import { itemLabel, itemUrl, type Item } from "../lib/data";
@@ -13,6 +12,8 @@ import { coverSrc, siteName } from "../lib/sources";
 import type { SimilarItem } from "../lib/titles";
 import { getSimilarAction, getTitleAction } from "../app/actions";
 import { GhostTagChips } from "./GhostTags";
+import { favoriteKey, type FavoriteKind } from "../lib/favorite";
+import { cn } from "@/lib/utils";
 
 type DetailModalProps = {
   item: Item | null; onClose: () => void;
@@ -21,6 +22,9 @@ type DetailModalProps = {
   onAlterName: (value: string) => void;
   onRefresh: () => Promise<void>;
   embedded?: boolean;
+  /** favoriteKey strings of the names that are favourites; stars are hidden without onFavorite. */
+  favorites?: ReadonlySet<string>;
+  onFavorite?: (kind: FavoriteKind, name: string, on: boolean) => void;
 };
 
 // Keying the inner component by hashtag resets editing/draft/similar state on
@@ -30,7 +34,9 @@ export function DetailModal({ item, ...rest }: DetailModalProps) {
   return <DetailModalInner key={item.hashtag} item={item} {...rest} />;
 }
 
-function DetailModalInner({ item, onClose, onTagClick, onDelete, onRead, onOpen, onAlterName, onRefresh, embedded }: DetailModalProps & { item: Item }) {
+function DetailModalInner({
+  item, onClose, onTagClick, onDelete, onRead, onOpen, onAlterName, onRefresh, embedded, favorites, onFavorite,
+}: DetailModalProps & { item: Item }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.alterName ?? "");
   const [similar, setSimilar] = useState<SimilarItem[]>([]);
@@ -196,11 +202,12 @@ function DetailModalInner({ item, onClose, onTagClick, onDelete, onRead, onOpen,
         </div>
 
         <div className="flex flex-col gap-3.5 p-4">
-          <ChipGroup label="parodies" items={item.parodies} color="var(--nh-text-1)" onTagClick={onTagClick} />
-          <ChipGroup label="characters" items={item.characters} color="var(--nh-text-1)" onTagClick={onTagClick} />
-          <ChipGroup label="artists" items={item.artists} color="var(--nh-accent)" onTagClick={onTagClick} />
-          <ChipGroup label="groups" items={item.groups} color="var(--nh-text-2)" onTagClick={onTagClick} />
-          <ChipGroup label="tags" items={item.tags} color="var(--nh-text-2)" onTagClick={onTagClick} />
+          {(["parodies", "characters", "artists", "groups", "tags"] as const).map((kind) => (
+            <ChipGroup
+              key={kind} kind={kind} items={item[kind]} color={CHIP_COLOR[kind]}
+              onTagClick={onTagClick} favorites={favorites} onFavorite={onFavorite}
+            />
+          ))}
           <GhostTagChips hashtag={item.hashtag} onTagClick={onTagClick} />
         </div>
 
@@ -288,26 +295,53 @@ function DetailModalInner({ item, onClose, onTagClick, onDelete, onRead, onOpen,
   );
 }
 
-function ChipGroup({ label, items, color, onTagClick }: {
-  label: string; items: string[]; color?: string;
+const CHIP_COLOR: Record<FavoriteKind, string> = {
+  parodies: "var(--nh-text-1)", characters: "var(--nh-text-1)", artists: "var(--nh-accent)",
+  groups: "var(--nh-text-2)", tags: "var(--nh-text-2)",
+};
+
+// A chip is two buttons: the name filters the collection by it, as before; the
+// star beside it adds the name to favourites (or removes it).
+function ChipGroup({ kind, items, color, onTagClick, favorites, onFavorite }: {
+  kind: FavoriteKind; items: string[]; color: string;
   onTagClick: (group: string, val: string) => void;
+  favorites?: ReadonlySet<string>;
+  onFavorite?: (kind: FavoriteKind, name: string, on: boolean) => void;
 }) {
   if (items.length === 0) return null;
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3">{label}</div>
+      <div className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3">{kind}</div>
       <div className="flex flex-wrap gap-1">
-        {items.map(v => (
-          <Badge
-            key={v}
-            variant="secondary"
-            onClick={() => onTagClick(label, v)}
-            className="h-auto cursor-pointer rounded-sm border-0 bg-nh-pill px-2 py-1 font-mono text-[11px] font-medium tracking-wide hover:bg-nh-pill/80"
-            style={{ color: color || "var(--nh-text-2)" }}
-          >
-            {v}
-          </Badge>
-        ))}
+        {items.map(v => {
+          const fav = favorites?.has(favoriteKey(kind, v)) ?? false;
+          return (
+            <span key={v} className="inline-flex items-stretch overflow-hidden rounded-sm bg-nh-pill">
+              <button
+                type="button"
+                onClick={() => onTagClick(kind, v)}
+                className="px-2 py-1 font-mono text-[11px] font-medium tracking-wide hover:bg-white/5"
+                style={{ color }}
+              >
+                {v}
+              </button>
+              {onFavorite && (
+                <button
+                  type="button"
+                  aria-label={`Favorite ${v}`} aria-pressed={fav}
+                  title={fav ? "Remove from favorites" : "Add to favorites"}
+                  onClick={() => onFavorite(kind, v, !fav)}
+                  className={cn(
+                    "grid place-items-center pr-1.5 pl-0.5 hover:bg-white/5 pointer-coarse:px-2",
+                    fav ? "text-nh-accent" : "text-nh-text-3 opacity-60 hover:text-nh-accent hover:opacity-100",
+                  )}
+                >
+                  <Star aria-hidden className={cn("size-3", fav && "fill-current")} />
+                </button>
+              )}
+            </span>
+          );
+        })}
       </div>
     </div>
   );

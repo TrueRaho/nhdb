@@ -25,6 +25,7 @@ export function accountDeletionSql(userId: string): Prisma.Sql[] {
     Prisma.sql`DELETE FROM read_logs WHERE user_id = ${userId}`,
     Prisma.sql`DELETE FROM scraper_endpoints WHERE user_id = ${userId}`,
     Prisma.sql`DELETE FROM api_keys WHERE user_id = ${userId}`,
+    Prisma.sql`DELETE FROM favorites WHERE user_id = ${userId}`,
     // Retain quota counters: a surviving login must not regain fresh limits.
   ];
 }

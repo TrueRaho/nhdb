@@ -470,6 +470,45 @@ derived. `total_works` is carried over to both halves rather than zeroed — it
 is write-only data, and a zero would clobber a real count on the next
 re-scrape's upsert.
 
+### Favorites (migration `9d_favorites`)
+
+`/favorites` keeps the artists, groups, parodies, characters and tags a user
+follows, with their pages on any site. Shapes, limits and the `/?filter=` link
+live in client-safe `lib/favorite.ts`; storage and reads in `lib/favorites.ts`;
+actions in `app/favorites/actions.ts`.
+
+- **Keyed by name, not entity id**: `favorites(user_id, kind, name)`, where the
+  name is folded by `normalizeEntityName` like the entity tables. There is no
+  FK on purpose: the orphan triggers delete an entity once its last title goes,
+  and a favourite must outlive that (and can name someone not collected yet).
+- **Pages are `links TEXT[]`, one per site** (`siteKey`, ≤ 16). A new page for a
+  site replaces that site's. A star snapshots the entity's stored `*_link`;
+  `listFavorites` also adds the collection's current link for a site no saved
+  page covers. Everything is rendered only through `parseWebUrl` (http/https).
+- **A pasted link is read without site code**: `readEntityLink` in
+  `lib/scrapers/extract.ts` applies the reader's own rules (`pathMeaning`,
+  `WORDS`, namespaces such as `artist:`/`female:`, `cleanName`). In
+  `saveFavoriteFromLink`, kind and name come from what was typed first, then from an
+  entity whose stored link is that address (trailing slash tolerated), then
+  from the address's words. A numeric slug gives the kind but no name. The
+  reader imports cheerio, so `lib/favorites.ts` loads it with `await import`
+  inside `saveFavoriteFromLink` only; a static import would put cheerio into
+  every page that uses a favourites action, `/` included.
+- Writes take the user's advisory lock (`userWriteLockSql`), so the
+  **1000-per-user cap** and the link merge cannot race another tab.
+- **Caching**: `getFavoriteKeys` (`"use cache"`, `favoritesTag(userId)`) feeds
+  the stars in a title's details; `listFavorites` is uncached. The actions call
+  `updateTag(favoritesTag)`; favourites never touch the title/dataset tags.
+- **`/?filter=<kind>:<name>`** ("N titles in your collection") is applied and
+  stripped by an effect in `NhdbApp`, like `?add=`. It is an effect, not a state
+  initialiser, because the gallery stays mounted in `<Activity>`. `NhdbApp`
+  follows a changed `favoriteKeys` prop (the dynamic page is refetched on
+  `<Link>` navigation), so a removal on `/favorites` is reflected; stars still
+  in flight keep what was clicked.
+- `/favorites` is its own segment and imports nothing from `NhdbApp`'s tree; the
+  header links to it use `prefetch={false}`. Account deletion removes the rows;
+  the JSON export does not include them.
+
 ### Two-layer scraper, hosted off Vercel
 
 `lib/scraper.ts` is the orchestrator: it fetches `ref.url`, hands the HTML to

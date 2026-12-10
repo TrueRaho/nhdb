@@ -11,7 +11,7 @@ describe("account data deletion", () => {
     expect(statements.every((sql) => sql.values.includes("user-a"))).toBe(true);
     expect(statements.filter((sql) => /DELETE FROM titles\b/.test(sql.text))).toHaveLength(1);
     expect(statements.slice(1, 6).every((sql) => sql.text.includes("NOT EXISTS"))).toBe(true);
-    for (const table of ["read_logs", "scraper_endpoints", "api_keys"]) {
+    for (const table of ["read_logs", "scraper_endpoints", "api_keys", "favorites"]) {
       expect(statements.some((sql) => sql.text.includes(`DELETE FROM ${table} WHERE user_id =`))).toBe(true);
     }
     expect(statements.some((sql) => /\b(?:scrape_budget|usage_budget)\b/.test(sql.text))).toBe(false);
