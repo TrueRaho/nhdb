@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { daysAgoLabel } from "./utils";
+import { daysAgoLabel, readTimes } from "./utils";
 
 describe("daysAgoLabel", () => {
   it("renders null as a dash so callers can print it directly", () => {
@@ -31,5 +31,13 @@ describe("daysAgoLabel", () => {
     expect(daysAgoLabel(3, "short")).toBe("3d");
     expect(daysAgoLabel(14, "short")).toBe("2w");
     expect(daysAgoLabel(60, "short")).toBe("2mo");
+  });
+});
+
+describe("readTimes", () => {
+  it("says it in words", () => {
+    expect(readTimes(0)).toBe("unread");
+    expect(readTimes(1)).toBe("read once");
+    expect(readTimes(4)).toBe("read 4 times");
   });
 });

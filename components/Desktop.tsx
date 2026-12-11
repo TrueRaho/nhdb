@@ -25,7 +25,7 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import { GalleryCard, resultCount, type WidenedBy } from "./Gallery";
+import { EAGER_COVERS, GalleryCard, QueryFailed, resultCount, type WidenedBy } from "./Gallery";
 import { EmptyResults } from "./EmptyResults";
 import { StatsView } from "./Stats";
 import { DetailModal } from "./DetailModal";
@@ -34,7 +34,7 @@ import { ScrapeBadge } from "./ScrapeBadge";
 import { RelatedTags } from "./RelatedTags";
 import { GhostTagsToggle } from "./GhostTags";
 import { ON_OFF, Segmented, SegmentedToggle } from "./Primitives";
-import type { Item } from "../lib/data";
+import { parodyLabel, type Item } from "../lib/data";
 import type { FavoriteKind } from "../lib/favorite";
 import type { SortField, MatchMode } from "../lib/titles";
 import { READ_OPTIONS, SORT_DIRECTIONS, SORT_FIELDS, MatchToggle, OptionSortToggle, sortOptions, defaultFilters, type Filters, type Dataset, type MatchCategory, type OptionSort } from "./HeaderFilter";
@@ -43,9 +43,9 @@ export function NhdbDesktop({
   items, total, totalEver, dataset, activeFilterCount,
   search, setSearch, filters, setFilters,
   detailItem, setDetailItem, addOpen, setAddOpen,
-  view, setView, onTagClick, onChipClick, onDelete, onRead, onAlterName, onRefresh,
+  view, setView, onTagClick, onCardTagClick, onArtistClick, activeTags, onChipClick, onDelete, onRead, onAlterName, onRefresh,
   favorites, onFavorite,
-  recentAdds, density, onAddItems, loading, onLoadMore, queryError,
+  recentAdds, density, onAddItems, loading, onLoadMore, queryError, onRetryQuery,
   baseTotal, widened, hasScraperHost, onClear,
 }: {
   items: Item[]; total: number; totalEver: number; dataset: Dataset;
@@ -55,18 +55,24 @@ export function NhdbDesktop({
   detailItem: Item | null; setDetailItem: (i: Item | null) => void;
   addOpen: boolean; setAddOpen: (b: boolean) => void;
   view: "gallery" | "stats"; setView: (v: "gallery" | "stats") => void;
+  /** A tag in the analysis: adds it to the filter. */
   onTagClick: (t: string) => void;
+  /** A tag chip on a card: adds it, or takes it out when it is in `activeTags`. */
+  onCardTagClick: (t: string) => void;
+  onArtistClick: (name: string) => void;
+  activeTags: ReadonlySet<string>;
   onChipClick: (group: string, val: string) => void;
   onDelete: () => void;
-  onRead: () => void;
-  onAlterName: (value: string) => void;
-  onRefresh: () => Promise<void>;
+  onRead: () => Promise<void>;
+  onAlterName: (value: string) => Promise<void>;
+  onRefresh: () => Promise<Item | null>;
   favorites: ReadonlySet<string>;
-  onFavorite: (kind: FavoriteKind, name: string, on: boolean) => void;
+  onFavorite: (kind: FavoriteKind, name: string, on: boolean) => Promise<void>;
   recentAdds: Item[]; density: "comfortable" | "compact";
   onAddItems: (items: Item[]) => void;
   loading: boolean; onLoadMore: () => void;
   queryError?: boolean;
+  onRetryQuery: () => void;
   baseTotal: number | undefined;
   widened: ReadonlyMap<number, WidenedBy>;
   hasScraperHost: boolean;
@@ -91,9 +97,10 @@ export function NhdbDesktop({
         >
           {view === "gallery" && (
             <DesktopGallery items={items} total={total} totalCount={totalEver}
-              filters={filters} onOpen={setDetailItem} onTagClick={onTagClick}
+              filters={filters} onOpen={setDetailItem} onTagClick={onCardTagClick}
+              onArtistClick={onArtistClick} activeTags={activeTags}
               density={density} loading={loading} onLoadMore={onLoadMore}
-              queryError={queryError} baseTotal={baseTotal} widened={widened}
+              queryError={queryError} onRetryQuery={onRetryQuery} baseTotal={baseTotal} widened={widened}
               empty={<EmptyResults libraryEmpty={totalEver === 0} hasScraperHost={hasScraperHost} onAdd={() => setAddOpen(true)} onClear={onClear} />} />
           )}
           {view === "stats" && <StatsView dataset={dataset} onTagClick={onTagClick} />}
@@ -330,7 +337,7 @@ function DesktopSidebar({ filters, setFilters, dataset, activeFilterCount, match
       </SidebarGroup>
 
       <SidebarGroup title={counted("parodies", filters.parodies.length)} open={openSection.parodies} onToggle={() => tog("parodies")}>
-        <SidebarMulti noun="parodies" options={dataset.allParodies} counts={dataset.parodyCounts} selected={filters.parodies} onToggle={v => toggle("parodies", v)} placeholder="search parodies…" defaultLimit={8} mode={filters.matchModes.parodies} onModeChange={m => setMode("parodies", m)} />
+        <SidebarMulti noun="parodies" options={dataset.allParodies} counts={dataset.parodyCounts} selected={filters.parodies} onToggle={v => toggle("parodies", v)} placeholder="search parodies…" defaultLimit={8} mode={filters.matchModes.parodies} onModeChange={m => setMode("parodies", m)} labelOf={parodyLabel} />
       </SidebarGroup>
 
       <SidebarGroup title="pages" open={openSection.pages} onToggle={() => tog("pages")}>
@@ -395,7 +402,7 @@ function SidebarGroup({ title, open, onToggle, children }: { title: string; open
   );
 }
 
-function SidebarMulti({ noun, options, counts, selected, onToggle, placeholder, defaultLimit, mode, onModeChange, related }: {
+function SidebarMulti({ noun, options, counts, selected, onToggle, placeholder, defaultLimit, mode, onModeChange, related, labelOf }: {
   /** What the list holds, for the accessible names of its sort/match controls. */
   noun: string;
   options: string[]; counts: Record<string, number>; selected: string[];
@@ -404,6 +411,8 @@ function SidebarMulti({ noun, options, counts, selected, onToggle, placeholder, 
   /** Extra control above the option list — the tag section's related-tag
    *  expansion. Only tags pass one. */
   related?: React.ReactNode;
+  /** How an option reads, when that is not its stored name ("original"). */
+  labelOf?: (v: string) => string;
 }) {
   const [search, setSearch] = useState("");
   const [showAll, setShowAll] = useState(false);
@@ -414,8 +423,8 @@ function SidebarMulti({ noun, options, counts, selected, onToggle, placeholder, 
   );
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
-    return q ? sorted.filter(o => o.toLowerCase().includes(q)) : sorted;
-  }, [sorted, search]);
+    return q ? sorted.filter(o => (labelOf ? labelOf(o) : o).toLowerCase().includes(q)) : sorted;
+  }, [sorted, search, labelOf]);
   const visible = showAll ? filtered : filtered.slice(0, defaultLimit);
 
   return (
@@ -462,7 +471,7 @@ function SidebarMulti({ noun, options, counts, selected, onToggle, placeholder, 
                 className="flex-1 min-w-0 font-mono text-[11px] truncate"
                 style={{ color: sel ? "var(--nh-accent)" : "var(--nh-text-1)" }}
               >
-                {o}
+                {labelOf ? labelOf(o) : o}
               </span>
               <span className="font-mono text-[9.5px] text-nh-text-3">{counts?.[o] ?? 0}</span>
             </button>
@@ -511,12 +520,16 @@ function SortControl({ filters, setFilters }: { filters: Filters; setFilters: Re
   );
 }
 
-function DesktopGallery({ items, total, totalCount, filters, onOpen, onTagClick, density, loading, onLoadMore, queryError, baseTotal, widened, empty }: {
+function DesktopGallery({
+  items, total, totalCount, filters, onOpen, onTagClick, onArtistClick, activeTags, density, loading, onLoadMore,
+  queryError, onRetryQuery, baseTotal, widened, empty,
+}: {
   items: Item[]; total: number; totalCount: number; filters: Filters;
   onOpen: (i: Item) => void; onTagClick: (t: string) => void;
+  onArtistClick: (name: string) => void; activeTags: ReadonlySet<string>;
   density: "comfortable" | "compact";
   loading: boolean; onLoadMore: () => void;
-  queryError?: boolean;
+  queryError?: boolean; onRetryQuery: () => void;
   baseTotal: number | undefined;
   widened: ReadonlyMap<number, WidenedBy>;
   empty: React.ReactNode;
@@ -535,14 +548,14 @@ function DesktopGallery({ items, total, totalCount, filters, onOpen, onTagClick,
           {resultCount(total, totalCount, baseTotal)} · sort {filters.sortField.replace(/-/g, " ")} · {filters.sortDir}
         </span>
       </div>
-      {queryError && (
-        <div className="mb-3 font-mono text-[11px] text-[#ff6b6b]">
-          query failed — results may be stale · adjust filters to retry
-        </div>
-      )}
+      {queryError && <QueryFailed onRetry={onRetryQuery} loading={loading} className="mb-3" />}
       <div className={`grid ${cols} gap-3.5`}>
-        {items.map(item => (
-          <GalleryCard key={item.hashtag} item={item} onOpen={onOpen} onTagClick={onTagClick} density="comfortable" widenedBy={widened.get(item.hashtag)} />
+        {items.map((item, i) => (
+          <GalleryCard
+            key={item.hashtag} item={item} onOpen={onOpen} onTagClick={onTagClick} onArtistClick={onArtistClick}
+            density="comfortable" widenedBy={widened.get(item.hashtag)} activeTags={activeTags}
+            eager={i < 2 ? "high" : i < EAGER_COVERS + 4}
+          />
         ))}
       </div>
       {items.length < total && (

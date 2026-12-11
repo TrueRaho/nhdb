@@ -33,3 +33,8 @@ export function daysAgoLabel(d: number | null, style: "long" | "short" = "long")
 export function isHashtag(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v > 0 && v <= 2_147_483_647
 }
+
+/** "unread", "read once", "read 3 times" — a bare "0×" said nothing. */
+export function readTimes(n: number): string {
+  return n === 0 ? "unread" : n === 1 ? "read once" : `read ${n} times`
+}

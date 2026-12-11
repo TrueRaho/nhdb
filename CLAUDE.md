@@ -291,6 +291,15 @@ may share a link), and `total_works` is upserted as
 `COALESCE(NULLIF(new, 0), current)` because only some sites print counts — a 0
 means "this site did not say" and must not clobber nhentai's real count.
 
+**`original` is not a parody.** The sites that tag parodies file a work that
+parodies nothing under `parody:original` (folded to lowercase like any name).
+It stays an ordinary `parodies` row — filterable, `/?filter=parodies:original`
+works — but it is shown as what it means: a pill "original work" in the details
+instead of a chip under PARODIES, its own count in the analysis (out of the
+top parodies and the parody count), "original · not a parody" in the filter
+lists, and no peer group in ghost inference. One constant, `ORIGINAL_PARODY`
+in client-safe `lib/data.ts` — a shared convention, not site code.
+
 `uploaded_at` is **nullable**: several sites print no upload date, and dates are
 never fabricated. `Item.uploadedAt` is `number | null`; the upload-date sort puts
 nulls last.
@@ -453,7 +462,9 @@ precision at the cost of recall. `MIN_PEER_WORKS = 3` rejects peer groups too
 small to support a prediction; `GHOST_LIMIT = 8` keeps the uncertain tail short.
 `MIN_LIFT_OVER_BASE = 1.2` rejects catch-all peer groups: if tag A is as common
 among those peers as in the collection, the group adds no evidence. This gate
-works without a ban-list of entity names.
+works without a ban-list of entity names. The `original` parody is skipped as
+a peer group for a different reason: it is not a parody (see "Title sources"),
+so its works share no franchise.
 
 Ghost predictions remain uncertain. They are opt-in (`QueryParams.ghostTags`,
 off by default), rendered as dashed outlines rather than filled chips, and
@@ -753,17 +764,32 @@ first making the triggers delta-based.
 - `SpeedInsights`/`Analytics` live in `app/page.tsx`, **not** the root layout,
   so `/add/<id>` ships neither script.
 - The auth SDK (better-auth, `@neondatabase/auth`, zod, nanostores; ~96 KB gzip)
-  is kept out of the gallery's initial JS: `AccountControls` loads the
-  cross-tab session watch (`components/SessionWatch.tsx`) with
+  is kept out of the gallery's initial JS: `AccountControls` (the band above the
+  desktop gallery; hidden, not unmounted, below 900px, where the phone header
+  carries the avatar instead) loads the cross-tab session watch (`components/SessionWatch.tsx`) with
   `dynamic(..., { ssr: false })`, and `SignOutButton` imports the client on
   click. A static `import { authClient }` in anything `/` renders brings it back.
 - The phone sheets (title details, add) are plain markup, not base-ui
   `Dialog`s; `useSheetDialog` gives them what a dialog has — focus moves in,
   Tab is trapped, Esc closes, focus returns. An input whose Esc means "cancel
   this edit" calls `preventDefault()` so the sheet stays open.
-- `onTagClick`/`onChipClick` in `NhdbApp` are `useCallback`s because every
-  `GalleryCard` (a `memo`) receives one; an inline function re-renders the whole
-  grid on each keystroke in the search box.
+- Every `GalleryCard` (a `memo`) receives `onCardTagClick`, `onArtistClick` and
+  `activeTags`; in `NhdbApp` the handlers are `useCallback`s and `activeTags` a
+  `useMemo` over `filters` — an inline function or a fresh Set re-renders the
+  whole grid on each keystroke in the search box. A card shows the tags the
+  query is about first, lit, and pressing a lit one takes it out; the
+  analysis's `onTagClick` only adds.
+- Rows of chips (a card's artist and tags, each chip group in the details) are
+  one Tab stop each, moved through with the arrows (`useRovingFocus`);
+  `useSheetDialog`'s trap skips `tabIndex=-1` so it agrees with Tab.
+- **Failures are shown, not only logged.** The optimistic handlers in
+  `NhdbApp` (`onRead`, `onAlterName`, `onFavorite`, `onRefresh`) roll back and
+  then reject with a message written for the reader, which `DetailModal` shows
+  in its status line, as it does what a refresh changed (`lib/item-diff.ts`).
+  A failed delete (the sheet is gone by then) and a `?add=` link with no title
+  go to the bottom `Notice`; a failed gallery query and a failed analysis
+  load offer a retry. Messages are fixed strings: a Server Action's thrown
+  error is redacted in production.
 - `alterName` is a **user-managed** custom title; the scraper never writes it,
   on create or re-scrape.
 
@@ -773,7 +799,13 @@ first making the triggers delta-based.
   Aliases: `@/components`, `@/components/ui`, `@/lib`, `@/lib/utils`.
 - **Prisma 7** via `@prisma/adapter-neon` (Neon WebSocket pool) — works
   serverless while still supporting interactive transactions. `lib/db.ts`
-  singletons the client across dev hot reloads.
+  singletons the client across dev hot reloads. A query extension
+  (`lib/db-retry.ts`) retries a **read** once when its pooled WebSocket turned
+  out dead (a bare `ErrorEvent`, seen in dev as "Error: ErrorEvent" from a
+  cached read): model reads, and `$queryRaw` only for a SELECT/WITH with no
+  write, row lock or sequence call. Writes are never retried. The extended
+  client is typed as the plain `PrismaClient` (a query-only extension changes
+  no type), so `Prisma.TransactionClient` parameters still accept it.
 - Env vars (server-only, via `lib/env.ts`): `DATABASE_URL`,
   `DATABASE_URL_UNPOOLED`, `SCRAPER_SERVICE_URL`, `SCRAPER_SERVICE_URL_FALLBACK`,
   `SCRAPER_SECRET`.

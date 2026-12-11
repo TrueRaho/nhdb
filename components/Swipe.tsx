@@ -10,6 +10,7 @@ import { ArrowLeft, Check, ChevronsDown, ExternalLink, Shuffle, Trash2, Undo2, X
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { coverSeed, itemLabel, itemUrl, type Item } from "../lib/data";
+import { readTimes } from "../lib/utils";
 import { paletteFor } from "../lib/cover-art";
 import { coverSrc, siteName } from "../lib/sources";
 import { deleteTitlesAction, getSwipeCardsAction, getSwipeDeckAction, updateAlterNameAction } from "../app/actions";
@@ -379,7 +380,12 @@ export function SwipeDeck({ userId }: { userId: string }) {
           ) : notice ? (
             <span className="text-nh-text-2">{notice}</span>
           ) : (
-            <span className="text-nh-text-3">← delete list · ↓ later · → keep · tap cover to open</span>
+            <span className="text-nh-text-3">
+              ← delete list · ↓ later · → keep ·{" "}
+              {/* A mouse clicks: "tap" read wrong on a desktop. */}
+              <span className="pointer-coarse:hidden">click</span>
+              <span className="hidden pointer-coarse:inline">tap</span> cover to open
+            </span>
           )}
         </div>
         <div className="grid grid-cols-3 gap-2.5">
@@ -543,7 +549,7 @@ function SwipeCard({ ref, item, canKeep, canPostpone, onSwipe, onBlocked, onRefu
       ref={el}
       role="group"
       aria-roledescription="card"
-      aria-label={`${item.titleName} — tap to open on ${siteName(item.source)}`}
+      aria-label={`${item.titleName} — opens on ${siteName(item.source)}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -563,7 +569,7 @@ function SwipeCard({ ref, item, canKeep, canPostpone, onSwipe, onBlocked, onRefu
         style={{ background: "linear-gradient(to top, rgba(0,0,0,0.9), rgba(0,0,0,0.55) 55%, transparent)" }}
       >
         <div className="font-mono text-[10px] tracking-wider text-white/70">
-          {itemLabel(item)} · {item.pages}p{item.readCount > 0 ? ` · read ${item.readCount}×` : ""}
+          {itemLabel(item)} · {item.pages}p{item.readCount > 0 ? ` · ${readTimes(item.readCount)}` : ""}
         </div>
         <div className="line-clamp-3 font-display text-[19px] font-bold leading-tight text-white" style={{ letterSpacing: "-0.01em" }}>
           {item.titleName}

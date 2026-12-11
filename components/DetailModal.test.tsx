@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../app/actions", () => ({
@@ -8,6 +8,7 @@ vi.mock("../app/actions", () => ({
 }));
 vi.mock("./GhostTags", () => ({ GhostTagChips: () => null }));
 import { DetailModal } from "./DetailModal";
+import { getSimilarAction, getTitleAction } from "../app/actions";
 import { favoriteKey } from "../lib/favorite";
 import type { Item } from "../lib/data";
 
@@ -24,7 +25,7 @@ const ITEM: Item = {
 function open(props: Partial<Parameters<typeof DetailModal>[0]> = {}) {
   const handlers = {
     onClose: vi.fn(), onTagClick: vi.fn(), onDelete: vi.fn(), onRead: vi.fn(), onOpen: vi.fn(),
-    onAlterName: vi.fn(), onRefresh: vi.fn(async () => {}), onFavorite: vi.fn(),
+    onAlterName: vi.fn(), onRefresh: vi.fn(async (): Promise<Item | null> => null), onFavorite: vi.fn(),
   };
   render(<DetailModal item={ITEM} embedded {...handlers} {...props} />);
   return handlers;
@@ -87,7 +88,7 @@ describe("DetailModal as a phone sheet", () => {
     render(
       <DetailModal
         item={ITEM} onClose={onClose} onTagClick={vi.fn()} onDelete={vi.fn()} onRead={vi.fn()} onOpen={vi.fn()}
-        onAlterName={vi.fn()} onRefresh={vi.fn(async () => {})}
+        onAlterName={vi.fn()} onRefresh={vi.fn(async () => null)}
       />,
     );
     const dialog = screen.getByRole("dialog", { name: "a synthetic title" });
@@ -99,5 +100,102 @@ describe("DetailModal as a phone sheet", () => {
 
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("DetailModal original works", () => {
+  it("shows the original parody as a property of the work, not as a parody", () => {
+    const h = open({ item: { ...ITEM, parodies: ["original", "some show"] } });
+    expect(screen.queryByRole("button", { name: "original" })).toBeNull();
+    expect(screen.getByRole("button", { name: "some show" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Favorite original" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /original work/ }));
+    expect(h.onTagClick).toHaveBeenCalledExactlyOnceWith("parodies", "original");
+  });
+
+  it("drops the parodies row when original was the only one", () => {
+    open({ item: { ...ITEM, parodies: ["original"] } });
+    expect(screen.queryByText("parodies")).toBeNull();
+    expect(screen.getByRole("button", { name: /original work/ })).toBeTruthy();
+  });
+});
+
+describe("DetailModal status line", () => {
+  it("says what a refresh changed, or that nothing did", async () => {
+    const onRefresh = vi.fn(async () => ({ ...ITEM, tags: [...ITEM.tags, "sole female"], pages: 26 }));
+    open({ onRefresh });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Update the details/ }));
+    });
+    expect(screen.getByText("updated · 1 tag added · 24 → 26 pages")).toBeTruthy();
+
+    cleanup();
+    open({ onRefresh: vi.fn(async () => ({ ...ITEM })) });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Update the details/ }));
+    });
+    expect(screen.getByText("already up to date with some-gallery.net")).toBeTruthy();
+  });
+
+  it("shows why a refresh failed", async () => {
+    open({ onRefresh: vi.fn(async () => { throw new Error("Scrape limit reached. Try again in a minute."); }) });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Update the details/ }));
+    });
+    expect(screen.getByRole("alert").textContent).toContain("could not update: Scrape limit reached");
+  });
+
+  it("reports a favourite or a name the server refused", async () => {
+    open({ onFavorite: vi.fn(() => Promise.reject(new Error("You can keep at most 1000 favourites."))) });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Favorite glasses" }));
+    });
+    expect(screen.getByRole("alert").textContent).toContain("at most 1000 favourites");
+
+    cleanup();
+    open({ onAlterName: vi.fn(() => Promise.reject(new Error("Could not save the name. It is back to what it was."))) });
+    fireEvent.click(screen.getByRole("button", { name: /custom name/i }));
+    const field = screen.getByRole("textbox", { name: "Custom name" });
+    fireEvent.change(field, { target: { value: "a new name" } });
+    await act(async () => {
+      fireEvent.keyDown(field, { key: "Enter" });
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Could not save the name");
+  });
+
+  it("reports a similar title that could not be opened", async () => {
+    vi.mocked(getSimilarAction).mockResolvedValueOnce([
+      { hashtag: 77, titleName: "a neighbour", alterName: "", imageLink: "", url: "https://some-gallery.net/g/77/", shared: 2 },
+    ] as Awaited<ReturnType<typeof getSimilarAction>>);
+    vi.mocked(getTitleAction).mockRejectedValueOnce(new Error("socket closed"));
+    const h = open();
+    const neighbour = await screen.findByRole("button", { name: /a neighbour/ });
+    await act(async () => {
+      fireEvent.click(neighbour);
+    });
+    expect(h.onOpen).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("Could not open that title");
+  });
+});
+
+describe("DetailModal keyboard", () => {
+  it("makes each chip group one Tab stop that the arrows move through", () => {
+    open({ item: { ...ITEM, tags: ["glasses", "full color", "sole female"] } });
+    const toolbar = screen.getByRole("toolbar", { name: "tags" });
+    const buttons = [...toolbar.querySelectorAll("button")];
+    // name + star per tag
+    expect(buttons).toHaveLength(6);
+    expect(buttons.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
+
+    buttons[0].focus();
+    fireEvent.keyDown(buttons[0], { key: "ArrowRight" });
+    expect(document.activeElement).toBe(buttons[1]);
+    fireEvent.keyDown(buttons[1], { key: "End" });
+    expect(document.activeElement).toBe(buttons[5]);
+    expect(buttons[5].tabIndex).toBe(0);
+    expect(buttons[0].tabIndex).toBe(-1);
+    fireEvent.keyDown(buttons[5], { key: "ArrowRight" });
+    expect(document.activeElement).toBe(buttons[0]);
   });
 });

@@ -4,7 +4,8 @@ import { memo } from "react";
 import { BookOpen, Eye } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { NhCover } from "./Primitives";
-import { daysAgoLabel } from "../lib/utils";
+import { useRovingFocus } from "./useRovingFocus";
+import { cn, daysAgoLabel } from "../lib/utils";
 import type { Item } from "../lib/data";
 
 type Density = "comfortable" | "compact";
@@ -29,16 +30,42 @@ const WIDENED_HINT: Record<WidenedBy, string> = {
   inferred: "Not tagged with your selection: its tags were inferred from similar titles",
 };
 
-export const GalleryCard = memo(function GalleryCard({ item, onOpen, onTagClick, density, widenedBy }: {
-  item: Item; onOpen: (i: Item) => void; onTagClick: (t: string) => void; density: Density;
+/** How many covers load at once instead of lazily: the first rows of either grid. */
+export const EAGER_COVERS = 6;
+
+/**
+ * The tags a card shows: those the query is about first (selected or added by
+ * related tags), then the title's own order. Without this a card picked for
+ * "glasses" showed four other tags, and why it matched was nowhere to be seen.
+ */
+export function cardTags(tags: string[], active: ReadonlySet<string> | undefined, n: number): string[] {
+  if (!active || active.size === 0) return tags.slice(0, n);
+  return [...tags.filter((t) => active.has(t)), ...tags.filter((t) => !active.has(t))].slice(0, n);
+}
+
+export const GalleryCard = memo(function GalleryCard({
+  item, onOpen, onTagClick, onArtistClick, density, widenedBy, activeTags, eager,
+}: {
+  item: Item; onOpen: (i: Item) => void;
+  /** A tag chip: adds the tag to the filter, or takes it out when it is in `activeTags`. */
+  onTagClick: (t: string) => void;
+  /** The artist line: filters the collection by that artist. */
+  onArtistClick: (name: string) => void;
+  density: Density;
   widenedBy?: WidenedBy;
+  /** Tags the current query selects or widens by; shown first and lit. */
+  activeTags?: ReadonlySet<string>;
+  eager?: boolean | "high";
 }) {
   const showLastRead = item.lastReadAt != null;
   const lastReadStr = showLastRead ? daysAgoLabel(item.lastReadAt, "short") : "";
   const showRead = item.readCount > 0;
   const isCompact = density === "compact";
-  const tagsToShow = isCompact ? item.tags.slice(0, 3) : item.tags.slice(0, 4);
+  const tagsToShow = isCompact ? [] : cardTags(item.tags, activeTags, 4);
   const name = item.alterName || item.titleName;
+  const artist = item.artists[0];
+  const roving = useRovingFocus((artist ? 1 : 0) + tagsToShow.length);
+  const tagIndex = artist ? 1 : 0;
 
   return (
     <div
@@ -46,7 +73,7 @@ export const GalleryCard = memo(function GalleryCard({ item, onOpen, onTagClick,
       style={{ contentVisibility: "auto", containIntrinsicSize: "0 300px" } as React.CSSProperties}
     >
       <div className="relative">
-        <NhCover item={item} size={isCompact ? "sm" : "card"} />
+        <NhCover item={item} size={isCompact ? "sm" : "card"} eager={eager} />
         <div className="absolute top-1.5 right-1.5 flex flex-col items-end gap-1">
           <Badge className={overlayBadgeClass} style={{ background: "rgba(0,0,0,0.55)" }}>
             <BookOpen strokeWidth={2} aria-hidden />
@@ -95,25 +122,52 @@ export const GalleryCard = memo(function GalleryCard({ item, onOpen, onTagClick,
         >
           {name}
         </button>
-        <div
-          className="font-mono lowercase truncate text-nh-accent"
-          style={{ fontSize: 10, lineHeight: 1.2, letterSpacing: "0.03em" }}
-        >
-          {item.artists[0]}
-        </div>
-        {!isCompact && tagsToShow.length > 0 && (
-          <div className="relative z-10 flex flex-wrap gap-0.75 mt-0.5 max-h-8 overflow-hidden" role="group" aria-label={`Tags of ${name}`}>
-            {tagsToShow.map(t => (
+        {/* Above the title's stretched ::after, so its buttons get their own
+            clicks; the row itself lets clicks through to the card. One Tab
+            stop for the lot, arrows inside. */}
+        {(artist || tagsToShow.length > 0) && (
+          <div
+            {...roving.toolbar}
+            aria-label={`Filter by the artist or a tag of ${name}`}
+            className="pointer-events-none relative z-10 flex min-w-0 flex-col gap-0.75"
+          >
+            {artist && (
               <button
-                key={t}
                 type="button"
-                onClick={() => onTagClick(t)}
-                title={`Filter by ${t}`}
-                className="rounded-sm bg-nh-pill px-1.5 py-[2.5px] font-mono text-[9px] leading-none tracking-wide text-nh-text-3 hover:text-nh-text-1 outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent"
+                {...roving.item(0)}
+                onClick={() => onArtistClick(artist)}
+                title={`Filter by ${artist}`}
+                className="pointer-events-auto w-fit max-w-full cursor-pointer truncate rounded-sm text-left font-mono lowercase text-nh-accent outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-nh-accent"
+                style={{ fontSize: 10, lineHeight: 1.2, letterSpacing: "0.03em" }}
               >
-                {t}
+                {artist}
               </button>
-            ))}
+            )}
+            {tagsToShow.length > 0 && (
+              <div className="flex flex-wrap gap-0.75 mt-0.5 max-h-8 overflow-hidden">
+                {tagsToShow.map((t, i) => {
+                  const on = activeTags?.has(t) ?? false;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      {...roving.item(tagIndex + i)}
+                      onClick={() => onTagClick(t)}
+                      aria-pressed={on}
+                      title={on ? `Stop filtering by ${t}` : `Filter by ${t}`}
+                      className={cn(
+                        "pointer-events-auto rounded-sm px-1.5 py-[2.5px] font-mono text-[9px] leading-none tracking-wide outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent",
+                        on
+                          ? "bg-nh-accent-soft text-nh-accent ring-1 ring-inset ring-nh-accent/40"
+                          : "bg-nh-pill text-nh-text-3 hover:text-nh-text-1",
+                      )}
+                    >
+                      {t}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -121,20 +175,45 @@ export const GalleryCard = memo(function GalleryCard({ item, onOpen, onTagClick,
   );
 });
 
-export function GalleryGrid({ items, onOpen, onTagClick, density, widened }: {
-  items: Item[]; onOpen: (i: Item) => void; onTagClick: (t: string) => void; density: Density;
+export function GalleryGrid({ items, onOpen, onTagClick, onArtistClick, density, widened, activeTags }: {
+  items: Item[]; onOpen: (i: Item) => void; onTagClick: (t: string) => void;
+  onArtistClick: (name: string) => void; density: Density;
   widened?: ReadonlyMap<number, WidenedBy>;
+  activeTags?: ReadonlySet<string>;
 }) {
   const cols = density === "compact" ? "grid-cols-3" : "grid-cols-2";
   const gap = density === "compact" ? "gap-2" : "gap-2.5";
   return (
     <div className={`grid ${cols} ${gap} px-3 pb-6`}>
-      {items.map(item => (
+      {items.map((item, i) => (
         <GalleryCard
-          key={item.hashtag} item={item} onOpen={onOpen} onTagClick={onTagClick} density={density}
-          widenedBy={widened?.get(item.hashtag)}
+          key={item.hashtag} item={item} onOpen={onOpen} onTagClick={onTagClick} onArtistClick={onArtistClick}
+          density={density} widenedBy={widened?.get(item.hashtag)} activeTags={activeTags}
+          eager={i < 2 ? "high" : i < EAGER_COVERS}
         />
       ))}
+    </div>
+  );
+}
+
+/**
+ * A query that failed, with a way to run it again. It used to say "adjust
+ * filters to retry", which sent the user off to change what they had asked for.
+ */
+export function QueryFailed({ onRetry, loading, className }: {
+  onRetry: () => void; loading: boolean; className?: string;
+}) {
+  return (
+    <div role="alert" className={cn("flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-[#ff6b6b]", className)}>
+      <span>could not load the titles — what you see may be out of date</span>
+      <button
+        type="button"
+        onClick={onRetry}
+        disabled={loading}
+        className="rounded-sm bg-nh-pill px-2 py-0.5 text-nh-text-2 hover:text-nh-text-1 disabled:opacity-60"
+      >
+        {loading ? "retrying…" : "retry"}
+      </button>
     </div>
   );
 }

@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import { BookOpen, Eye, ExternalLink, Pencil, RefreshCw, Star, Trash2, X } from "lucide-react";
+import { BookOpen, Eye, ExternalLink, Pencil, RefreshCw, Sparkles, Star, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NhCover } from "./Primitives";
-import { daysAgoLabel } from "../lib/utils";
-import { itemLabel, itemUrl, type Item } from "../lib/data";
+import { daysAgoLabel, readTimes } from "../lib/utils";
+import { ORIGINAL_PARODY, isOriginalParody, itemLabel, itemUrl, type Item } from "../lib/data";
+import { describeRefresh } from "../lib/item-diff";
 import { coverSrc, siteName } from "../lib/sources";
 import type { SimilarItem } from "../lib/titles";
 import { getSimilarAction, getTitleAction } from "../app/actions";
@@ -15,23 +16,31 @@ import { GhostTagChips } from "./GhostTags";
 import { favoriteKey, type FavoriteKind } from "../lib/favorite";
 import { cn } from "@/lib/utils";
 import { useSheetDialog } from "./useSheetDialog";
+import { useRovingFocus } from "./useRovingFocus";
 
-/** "unread", "read once", "read 3 times" — a bare "0×" said nothing. */
-function readTimes(n: number): string {
-  return n === 0 ? "unread" : n === 1 ? "read once" : `read ${n} times`;
-}
+// The handlers below update the title at once and roll back when the server
+// says no. A rejection carries a message written for the reader, which the
+// sheet shows in its status line — a rollback alone looked like the click had
+// simply not registered.
+type Outcome = Promise<unknown> | void;
 
 type DetailModalProps = {
   item: Item | null; onClose: () => void;
   onTagClick: (group: string, val: string) => void;
-  onDelete: () => void; onRead: () => void; onOpen: (item: Item) => void;
-  onAlterName: (value: string) => void;
-  onRefresh: () => Promise<void>;
+  onDelete: () => void; onRead: () => Outcome; onOpen: (item: Item) => void;
+  onAlterName: (value: string) => Outcome;
+  /** Re-scrapes the title; resolves to the stored result, or null when it was dropped. */
+  onRefresh: () => Promise<Item | null>;
   embedded?: boolean;
   /** favoriteKey strings of the names that are favourites; stars are hidden without onFavorite. */
   favorites?: ReadonlySet<string>;
-  onFavorite?: (kind: FavoriteKind, name: string, on: boolean) => void;
+  onFavorite?: (kind: FavoriteKind, name: string, on: boolean) => Outcome;
 };
+
+type Status = { tone: "busy" | "done" | "error"; text: string };
+
+const messageOf = (e: unknown, fallback: string) =>
+  e instanceof Error && e.message ? e.message : fallback;
 
 // Keying the inner component by hashtag resets editing/draft/similar state on
 // every item switch without effects.
@@ -50,14 +59,34 @@ function DetailModalInner({
   // Deleting takes a second press: it removes the title with its reading
   // history, and the button sits next to the ones pressed every day.
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [status, setStatus] = useState<Status | null>(null);
+  const site = siteName(item.source);
+
+  // Runs an optimistic handler and reports its failure in the status line.
+  const attempt = (run: () => Outcome, fallback: string) => {
+    const fail = (e: unknown) => setStatus({ tone: "error", text: messageOf(e, fallback) });
+    try {
+      Promise.resolve(run()).catch(fail);
+    } catch (e) {
+      fail(e);
+    }
+  };
 
   const handleRefresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
+    setStatus({ tone: "busy", text: `updating from ${site}…` });
+    const before = item;
     try {
-      await onRefresh();
+      const fresh = await onRefresh();
+      if (!fresh) setStatus(null);
+      else {
+        const changes = describeRefresh(before, fresh);
+        setStatus({ tone: "done", text: changes ? `updated · ${changes}` : `already up to date with ${site}` });
+      }
     } catch (e) {
       console.error("refresh failed:", e);
+      setStatus({ tone: "error", text: `could not update: ${messageOf(e, "try again later")}` });
     } finally {
       setRefreshing(false);
     }
@@ -115,9 +144,17 @@ function DetailModalInner({
   const commitEdit = () => {
     setEditing(false);
     if (draft.trim() !== (item.alterName ?? "")) {
-      onAlterName(draft.trim());
+      const value = draft.trim();
+      attempt(() => onAlterName(value), "Could not save the name. It is back to what it was.");
     }
   };
+  const favorite = onFavorite && ((kind: FavoriteKind, name: string, on: boolean) =>
+    attempt(() => onFavorite(kind, name, on), "Could not save the favourite. Try again."));
+
+  // "original" is filed as a parody but means "not a parody" (lib/data.ts):
+  // shown as a property of the work, not as one more parody chip.
+  const original = item.parodies.some(isOriginalParody);
+  const parodies = original ? item.parodies.filter((p) => !isOriginalParody(p)) : item.parodies;
   const inner = (
     <div
       ref={innerRef}
@@ -165,7 +202,7 @@ function DetailModalInner({
       <div className="flex-1 overflow-auto min-h-0">
         <div className="flex gap-3 px-4 pt-3">
           <div className="w-32.5 shrink-0">
-            <NhCover item={item} size="large" />
+            <NhCover item={item} size="large" label={false} />
           </div>
           <div className="flex-1 flex flex-col gap-1 min-w-0">
             <div className="font-mono text-[10px] tracking-wider text-nh-accent">{itemLabel(item)}</div>
@@ -211,6 +248,17 @@ function DetailModalInner({
             <div className="flex gap-2.5 mt-1 flex-wrap">
               <Stat icon={BookOpen} label={`${item.pages} ${item.pages === 1 ? "page" : "pages"}`} />
               <Stat icon={Eye} label={readTimes(item.readCount)} accent={item.readCount > 0} />
+              {original && (
+                <button
+                  type="button"
+                  onClick={() => onTagClick("parodies", ORIGINAL_PARODY)}
+                  title="Not a parody — show every original work"
+                  className="inline-flex items-center gap-1 rounded-sm bg-nh-pill px-1.5 py-1 font-mono text-[11px] font-semibold text-nh-text-1 outline-hidden hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-nh-accent"
+                >
+                  <Sparkles aria-hidden className="size-2.5 text-nh-text-2" strokeWidth={1.8} />
+                  original work
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -227,8 +275,8 @@ function DetailModalInner({
         <div className="flex flex-col gap-3.5 p-4">
           {(["parodies", "characters", "artists", "groups", "tags"] as const).map((kind) => (
             <ChipGroup
-              key={kind} kind={kind} items={item[kind]} color={CHIP_COLOR[kind]}
-              onTagClick={onTagClick} favorites={favorites} onFavorite={onFavorite}
+              key={kind} kind={kind} items={kind === "parodies" ? parodies : item[kind]} color={CHIP_COLOR[kind]}
+              onTagClick={onTagClick} favorites={favorites} onFavorite={favorite}
             />
           ))}
           <GhostTagChips hashtag={item.hashtag} onTagClick={onTagClick} />
@@ -245,8 +293,14 @@ function DetailModalInner({
                   type="button"
                   key={s.hashtag}
                   onClick={async () => {
-                    const full = await getTitleAction(s.hashtag);
-                    if (full) onOpen(full);
+                    try {
+                      const full = await getTitleAction(s.hashtag);
+                      if (full) onOpen(full);
+                      else setStatus({ tone: "error", text: "That title is no longer in your collection." });
+                    } catch (e) {
+                      console.error("opening a similar title failed:", e);
+                      setStatus({ tone: "error", text: "Could not open that title. Try again." });
+                    }
                   }}
                   className="w-26 shrink-0 cursor-pointer rounded-md text-left outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent"
                 >
@@ -265,6 +319,29 @@ function DetailModalInner({
               ))}
             </div>
           </div>
+        )}
+      </div>
+
+      {/* Mounted throughout: a live region announces what changes inside it. */}
+      <div aria-live="polite" className="shrink-0 px-4">
+        {status && (
+          <p
+            role={status.tone === "error" ? "alert" : undefined}
+            className="flex items-start gap-2 border-t border-nh-border pt-2 font-mono text-[11px] leading-snug"
+            style={{ color: status.tone === "error" ? "#ff6b6b" : status.tone === "done" ? "var(--nh-accent)" : "var(--nh-text-2)" }}
+          >
+            <span className="min-w-0 flex-1">{status.text}</span>
+            {status.tone !== "busy" && (
+              <button
+                type="button"
+                onClick={() => setStatus(null)}
+                aria-label="Dismiss"
+                className="-mt-0.5 grid size-5 shrink-0 place-items-center rounded-sm text-nh-text-3 hover:text-nh-text-1"
+              >
+                <X aria-hidden className="size-3" />
+              </button>
+            )}
+          </p>
         )}
       </div>
 
@@ -313,8 +390,8 @@ function DetailModalInner({
           disabled={refreshing}
           variant="outline"
           size="icon"
-          aria-label={`Update the details from ${siteName(item.source)}`}
-          title={`Update the details from ${siteName(item.source)}`}
+          aria-label={`Update the details from ${site}`}
+          title={`Update the details from ${site}`}
           className="size-11 rounded-[10px] border bg-nh-input shrink-0"
           style={{ borderColor: "var(--nh-border-strong)" }}
         >
@@ -324,11 +401,11 @@ function DetailModalInner({
           href={itemUrl(item)}
           target="_blank"
           rel="noopener noreferrer"
-          onClick={onRead}
+          onClick={() => attempt(onRead, "Could not record this read. Try again later.")}
           className="flex-1 h-11 rounded-[10px] bg-nh-accent text-[#0a0a0a] flex items-center justify-center gap-2 font-display font-extrabold text-sm no-underline"
           style={{ letterSpacing: "-0.01em" }}
         >
-          <span>read on {siteName(item.source)}</span>
+          <span>read on {site}</span>
           <ExternalLink aria-hidden className="size-3.5" strokeWidth={2.2} />
         </a>
       </div>
@@ -354,26 +431,30 @@ const CHIP_COLOR: Record<FavoriteKind, string> = {
 };
 
 // A chip is two buttons: the name filters the collection by it, as before; the
-// star beside it adds the name to favourites (or removes it).
+// star beside it adds the name to favourites (or removes it). The group is one
+// Tab stop; the arrows move between its buttons.
 function ChipGroup({ kind, items, color, onTagClick, favorites, onFavorite }: {
   kind: FavoriteKind; items: string[]; color: string;
   onTagClick: (group: string, val: string) => void;
   favorites?: ReadonlySet<string>;
   onFavorite?: (kind: FavoriteKind, name: string, on: boolean) => void;
 }) {
+  const per = onFavorite ? 2 : 1;
+  const roving = useRovingFocus(items.length * per);
   if (items.length === 0) return null;
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3">{kind}</div>
-      <div className="flex flex-wrap gap-1">
-        {items.map(v => {
+      <div id={`chips-${kind}`} className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3">{kind}</div>
+      <div {...roving.toolbar} aria-labelledby={`chips-${kind}`} className="flex flex-wrap gap-1">
+        {items.map((v, i) => {
           const fav = favorites?.has(favoriteKey(kind, v)) ?? false;
           return (
             <span key={v} className="inline-flex items-stretch overflow-hidden rounded-sm bg-nh-pill">
               <button
                 type="button"
+                {...roving.item(i * per)}
                 onClick={() => onTagClick(kind, v)}
-                className="px-2 py-1 font-mono text-[11px] font-medium tracking-wide hover:bg-white/5"
+                className="px-2 py-1 font-mono text-[11px] font-medium tracking-wide outline-hidden hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-nh-accent"
                 style={{ color }}
               >
                 {v}
@@ -381,11 +462,12 @@ function ChipGroup({ kind, items, color, onTagClick, favorites, onFavorite }: {
               {onFavorite && (
                 <button
                   type="button"
+                  {...roving.item(i * per + 1)}
                   aria-label={`Favorite ${v}`} aria-pressed={fav}
                   title={fav ? "Remove from favorites" : "Add to favorites"}
                   onClick={() => onFavorite(kind, v, !fav)}
                   className={cn(
-                    "grid place-items-center pr-1.5 pl-0.5 hover:bg-white/5 pointer-coarse:px-2",
+                    "grid place-items-center pr-1.5 pl-0.5 outline-hidden hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-nh-accent pointer-coarse:px-2",
                     fav ? "text-nh-accent" : "text-nh-text-3 opacity-60 hover:text-nh-accent hover:opacity-100",
                   )}
                 >
