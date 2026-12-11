@@ -1002,6 +1002,11 @@ const RELEASE_NOTE = /^(?:digital|(?:de|un)?censored|english|chinese|korean|full
 const RELEASE_NUMBER = /^(?:(?:part|ch(?:apter)?\.?|vol(?:ume)?\.?|episode)\s*)?\d+(?:\s*[-–,]\s*\d+)*$/i;
 // Magazine issues/dates describe a release, rather than its franchise.
 const ISSUE_DATE = /\b(?:19|20)\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?\b/;
+// A magazine by number: "COMIC ExE 53", "COMIC Unreal Vol. 76", "Weekly
+// Kairakuten #12". "COMIC" alone is not enough — "Comic Party" is a franchise —
+// so it takes the issue number; "Vol."/"No."/"#" mark an issue by themselves,
+// where a bare number does not ("Persona 5" is a parody).
+const ISSUE_NUMBER = /^(?:comic\b.*\s\d{1,4}|.+\s(?:vol(?:ume)?\.?|no\.|#)\s*\d{1,4})$/i;
 
 // A lead bracket that names where a collection was posted, not who made it:
 // "[Pixiv] Name (8811893)" is the Pixiv user Name, whose user id follows.
@@ -1029,7 +1034,8 @@ function fromTitleConvention(raw: string): { groups: string[]; artists: string[]
   }
   const rest = lead ? s.slice(lead[0].length) : s;
   const tail = rest.replace(/(?:\s*\[[^\]]*\]|\s*\{[^}]*\})+\s*$/, "").match(/\(([^()]+)\)\s*$/);
-  if (tail && !RELEASE_NOTE.test(tail[1].trim()) && !RELEASE_NUMBER.test(tail[1].trim()) && !ISSUE_DATE.test(tail[1])) {
+  const note = tail?.[1].trim() ?? "";
+  if (tail && !RELEASE_NOTE.test(note) && !RELEASE_NUMBER.test(note) && !ISSUE_DATE.test(note) && !ISSUE_NUMBER.test(note)) {
     out.parodies.push(...tail[1].split(/\s*[,、]\s*/));
   }
   const clean = (l: string[]) => l.map((x) => x.trim()).filter((x) => x && x.length <= 60 && !/^(?:english|digital|decensored)$/i.test(x));

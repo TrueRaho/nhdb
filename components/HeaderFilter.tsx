@@ -179,6 +179,7 @@ export function GalleryHeader({ search, setSearch, onAdd, onStats, statsActive, 
           <Button
             onClick={onAdd}
             size="icon"
+            aria-label="Add titles"
             className="size-8 rounded-lg bg-nh-accent text-[#0a0a0a] hover:bg-nh-accent/90"
           >
             <Plus className="size-4" strokeWidth={2.2} />
@@ -190,16 +191,22 @@ export function GalleryHeader({ search, setSearch, onAdd, onStats, statsActive, 
         <div className="relative flex-1">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-nh-text-3 pointer-events-none" />
           <Input
+            type="search"
+            enterKeyHint="search"
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="search title, artist, tag…"
-            className="h-9 rounded-lg bg-nh-input border-nh-border pl-8 pr-8 font-mono text-xs tracking-wide text-nh-text-1 placeholder:text-nh-text-3"
+            onKeyDown={e => { if (e.key === "Escape") setSearch(""); }}
+            aria-label="Search the library"
+            placeholder="search anything"
+            // 16px: iOS zooms into a smaller field on focus. The browser's own
+            // clear button is hidden; the one below is bigger.
+            className="h-9 rounded-lg bg-nh-input border-nh-border pl-8 pr-8 font-mono text-base md:text-xs tracking-wide text-nh-text-1 placeholder:text-nh-text-3 [&::-webkit-search-cancel-button]:hidden"
           />
           {search && (
             <button
               onClick={() => setSearch("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-nh-text-3"
-              aria-label="clear"
+              className="absolute right-1 top-1/2 -translate-y-1/2 grid size-7 place-items-center text-nh-text-3"
+              aria-label="Clear search"
             >
               <X className="size-3.5" />
             </button>
@@ -208,13 +215,15 @@ export function GalleryHeader({ search, setSearch, onAdd, onStats, statsActive, 
         <Button
           onClick={onOpenSettings}
           variant="secondary"
+          aria-label={activeFilterCount > 0 ? `Filters and sort, ${activeFilterCount} active` : "Filters and sort"}
           className="h-8 rounded-lg border border-nh-border bg-nh-input px-2.5 gap-1.5 font-mono text-[11px] tracking-wide hover:bg-nh-input/80"
           style={activeFilterCount > 0 ? { background: "var(--nh-accent-soft)", color: "var(--nh-accent)" } : { color: "var(--nh-text-2)" }}
         >
           <SlidersHorizontal className="size-3.5" />
-          settings
+          filters
           {activeFilterCount > 0 && (
             <span
+              aria-hidden
               className="min-w-4 rounded-sm px-1 text-center text-[9px] font-semibold"
               style={{ background: "var(--nh-accent)", color: "#0a0a0a" }}
             >
@@ -285,6 +294,7 @@ export function FilterSheet({ open, onClose, filters, setFilters, dataset, activ
             variant="ghost"
             size="icon"
             onClick={onClose}
+            aria-label="Close filters"
             className="size-6.5 rounded-md bg-nh-pill text-nh-text-2 hover:bg-nh-pill/80"
           >
             <X className="size-3.5" />

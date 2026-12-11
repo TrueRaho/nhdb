@@ -232,7 +232,11 @@ export function SegmentedToggle<T extends string | number | boolean>({
 
 const SIZE_PX = { sm: 140, card: 280, large: 360 } as const;
 
-export function NhCover({ item, size = "card" }: { item: Item; size?: "card" | "large" | "sm" }) {
+export function NhCover({ item, size = "card", bare = false }: {
+  item: Item; size?: "card" | "large" | "sm";
+  /** Art only, for thumbnails too small to hold the id badge or the procedural title. */
+  bare?: boolean;
+}) {
   const src = coverSrc(item.imageLink, item.url);
   // A cover the proxy could not get (gone upstream, a site that moved its CDN)
   // falls back to the procedural one, title and all — not a blank gradient.
@@ -300,14 +304,16 @@ export function NhCover({ item, size = "card" }: { item: Item; size?: "card" | "
         />
       )}
 
-      <div
-        className="absolute top-1.5 left-1.5 px-1.5 py-1 rounded-sm font-mono text-[9px] leading-none tracking-wider text-white/85 backdrop-blur-[4px]"
-        style={{ background: "rgba(0,0,0,0.45)" }}
-      >
-        {itemLabel(item)}
-      </div>
+      {!bare && (
+        <div
+          className="absolute top-1.5 left-1.5 px-1.5 py-1 rounded-sm font-mono text-[9px] leading-none tracking-wider text-white/85 backdrop-blur-[4px]"
+          style={{ background: "rgba(0,0,0,0.45)" }}
+        >
+          {itemLabel(item)}
+        </div>
+      )}
 
-      {!hasImage && (
+      {!hasImage && !bare && (
         <>
           <div className="absolute top-0 bottom-0 left-2 w-px" style={{ background: "rgba(255,255,255,0.18)" }} />
           <div className="absolute left-2.5 right-2.5 bottom-2.5 flex flex-col gap-0.5">

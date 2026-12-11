@@ -55,3 +55,49 @@ describe("DetailModal chips", () => {
     expect(screen.queryByRole("button", { name: /^Favorite / })).toBeNull();
   });
 });
+
+describe("DetailModal delete", () => {
+  it("asks once more before deleting, and Keep backs out", () => {
+    const h = open();
+    fireEvent.click(screen.getByRole("button", { name: "Delete title" }));
+    expect(h.onDelete).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog", { name: /Delete this title\?/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(h.onDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete title" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(h.onDelete).toHaveBeenCalledOnce();
+  });
+
+  it("says how often a title was read in words", () => {
+    open();
+    expect(screen.getByText("unread")).toBeTruthy();
+    cleanup();
+    open({ item: { ...ITEM, readCount: 3 } });
+    expect(screen.getByText("read 3 times")).toBeTruthy();
+  });
+});
+
+describe("DetailModal as a phone sheet", () => {
+  it("is a labelled modal dialog that Esc closes, except while a name is edited", () => {
+    const onClose = vi.fn();
+    render(
+      <DetailModal
+        item={ITEM} onClose={onClose} onTagClick={vi.fn()} onDelete={vi.fn()} onRead={vi.fn()} onOpen={vi.fn()}
+        onAlterName={vi.fn()} onRefresh={vi.fn(async () => {})}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "a synthetic title" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: /custom name/i }));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Custom name" }), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+});

@@ -131,10 +131,10 @@ export async function updateAlterNameAction(hashtag: number, alterName: string) 
   updateTag(statsTag(userId)); // alterName feeds stats.recentSessions.name / mostRead.alterName
 }
 
-export async function queryTitlesAction(params: QueryParams): Promise<{ items: Item[]; total: number }> {
+export async function queryTitlesAction(params: QueryParams): Promise<{ items: Item[]; total: number; baseTotal?: number }> {
   const userId = await requireUserId();
   const res = await queryTitles(userId, params);
-  return { items: res.items.map(dbTitleToItem), total: res.total };
+  return { items: res.items.map(dbTitleToItem), total: res.total, baseTotal: res.baseTotal };
 }
 
 // timeZone comes from the browser (Intl.resolvedOptions) — the hour-of-day and

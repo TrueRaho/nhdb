@@ -19,10 +19,13 @@ export function daysAgoLabel(d: number | null, style: "long" | "short" = "long")
     if (d < 30) return `${Math.floor(d / 7)}w`
     return `${Math.floor(d / 30)}mo`
   }
-  if (d < 7) return `${d} days ago`
-  if (d < 30) return `${Math.floor(d / 7)} weeks ago`
-  if (d < 365) return `${Math.floor(d / 30)} months ago`
-  return `${(d / 365).toFixed(1)} years ago`
+  const ago = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`
+  if (d === 1) return "yesterday"
+  if (d < 7) return ago(d, "day")
+  if (d < 30) return ago(Math.floor(d / 7), "week")
+  if (d < 365) return ago(Math.floor(d / 30), "month")
+  const years = Math.round(d / 36.5) / 10
+  return `${years} year${years === 1 ? "" : "s"} ago`
 }
 
 // A hashtag as the database stores it: a positive integer that fits the INT4

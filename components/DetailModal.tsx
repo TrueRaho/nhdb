@@ -14,6 +14,12 @@ import { getSimilarAction, getTitleAction } from "../app/actions";
 import { GhostTagChips } from "./GhostTags";
 import { favoriteKey, type FavoriteKind } from "../lib/favorite";
 import { cn } from "@/lib/utils";
+import { useSheetDialog } from "./useSheetDialog";
+
+/** "unread", "read once", "read 3 times" — a bare "0×" said nothing. */
+function readTimes(n: number): string {
+  return n === 0 ? "unread" : n === 1 ? "read once" : `read ${n} times`;
+}
 
 type DetailModalProps = {
   item: Item | null; onClose: () => void;
@@ -41,6 +47,9 @@ function DetailModalInner({
   const [draft, setDraft] = useState(item.alterName ?? "");
   const [similar, setSimilar] = useState<SimilarItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  // Deleting takes a second press: it removes the title with its reading
+  // history, and the button sits next to the ones pressed every day.
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -56,6 +65,7 @@ function DetailModalInner({
   const inputRef = useRef<HTMLInputElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const dragStartY = useRef<number | null>(null);
+  useSheetDialog(!embedded, onClose, innerRef);
 
   useEffect(() => {
     if (editing) inputRef.current?.focus();
@@ -112,7 +122,13 @@ function DetailModalInner({
     <div
       ref={innerRef}
       onClick={e => e.stopPropagation()}
-      className={`flex flex-col bg-nh-surface ${embedded ? "absolute inset-0" : "relative"}`}
+      // The phone sheet is plain markup; on desktop the Dialog around it
+      // already carries these.
+      role={embedded ? undefined : "dialog"}
+      aria-modal={embedded ? undefined : true}
+      aria-labelledby={embedded ? undefined : `title-${item.hashtag}`}
+      tabIndex={embedded ? undefined : -1}
+      className={`flex flex-col bg-nh-surface outline-hidden ${embedded ? "absolute inset-0" : "relative"}`}
       style={{
         borderTopLeftRadius: embedded ? 14 : 18,
         borderTopRightRadius: embedded ? 14 : 18,
@@ -139,6 +155,7 @@ function DetailModalInner({
         variant="ghost"
         size="icon"
         onClick={onClose}
+        aria-label="Close"
         className="absolute top-3.5 right-3.5 z-10 size-7 rounded-md backdrop-blur-md text-white/90 hover:bg-black/60"
         style={{ background: "rgba(0,0,0,0.5)" }}
       >
@@ -152,12 +169,13 @@ function DetailModalInner({
           </div>
           <div className="flex-1 flex flex-col gap-1 min-w-0">
             <div className="font-mono text-[10px] tracking-wider text-nh-accent">{itemLabel(item)}</div>
-            <div
+            <h2
+              id={`title-${item.hashtag}`}
               className="font-display font-bold text-nh-text-1"
               style={{ fontSize: 19, lineHeight: 1.15, letterSpacing: "-0.02em", textWrap: "balance" as never }}
             >
               {displayName}
-            </div>
+            </h2>
             {origName && (
               <div className="font-mono text-[10px] text-nh-text-3 truncate">{origName}</div>
             )}
@@ -167,7 +185,12 @@ function DetailModalInner({
                 value={draft}
                 onChange={e => setDraft(e.target.value)}
                 onBlur={commitEdit}
-                onKeyDown={e => { if (e.key === "Enter") commitEdit(); if (e.key === "Escape") setEditing(false); }}
+                onKeyDown={e => {
+                  if (e.key === "Enter") commitEdit();
+                  // Cancels the edit only — not the sheet or dialog around it.
+                  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditing(false); }
+                }}
+                aria-label="Custom name"
                 placeholder="custom name…"
                 className="h-auto rounded-md bg-nh-input border-nh-accent px-2 py-1 font-mono text-[11px] text-nh-text-1"
               />
@@ -186,8 +209,8 @@ function DetailModalInner({
               </Button>
             )}
             <div className="flex gap-2.5 mt-1 flex-wrap">
-              <Stat icon={BookOpen} label={`${item.pages}p`} />
-              <Stat icon={Eye} label={`${item.readCount}×`} accent={item.readCount > 0} />
+              <Stat icon={BookOpen} label={`${item.pages} ${item.pages === 1 ? "page" : "pages"}`} />
+              <Stat icon={Eye} label={readTimes(item.readCount)} accent={item.readCount > 0} />
             </div>
           </div>
         </div>
@@ -218,55 +241,84 @@ function DetailModalInner({
             </div>
             <div className="flex gap-2 px-4 pb-3 overflow-x-auto">
               {similar.map(s => (
-                <div
+                <button
+                  type="button"
                   key={s.hashtag}
                   onClick={async () => {
                     const full = await getTitleAction(s.hashtag);
                     if (full) onOpen(full);
                   }}
-                  className="w-26 shrink-0 cursor-pointer"
+                  className="w-26 shrink-0 cursor-pointer rounded-md text-left outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent"
                 >
-                  <div className="relative w-full aspect-350/500 rounded-(--nh-radius-card) overflow-hidden bg-nh-pill">
+                  <span className="relative block w-full aspect-350/500 rounded-(--nh-radius-card) overflow-hidden bg-nh-pill">
                     {coverSrc(s.imageLink, s.url) && (
                       <Image src={coverSrc(s.imageLink, s.url)} alt="" fill unoptimized sizes="104px" className="object-cover object-top" />
                     )}
-                  </div>
-                  <div className="mt-1 font-display font-semibold text-[11px] text-nh-text-1 truncate">
+                  </span>
+                  <span className="mt-1 block font-display font-semibold text-[11px] text-nh-text-1 truncate">
                     {s.alterName || s.titleName}
-                  </div>
-                  <div className="font-mono text-[9px] text-nh-text-3">
+                  </span>
+                  <span className="block font-mono text-[9px] text-nh-text-3">
                     {s.shared} shared tags
-                  </div>
-                </div>
+                  </span>
+                </button>
               ))}
             </div>
           </div>
         )}
       </div>
 
+      {confirmDelete ? (
+        <div
+          role="alertdialog"
+          aria-labelledby={`delete-${item.hashtag}`}
+          className="shrink-0 flex flex-wrap items-center gap-2 border-t border-nh-border px-3.5 pt-2.5 pb-3.5"
+        >
+          <p id={`delete-${item.hashtag}`} className="min-w-0 basis-full text-sm leading-snug text-nh-text-1 sm:flex-1 sm:basis-48">
+            Delete this title? Its reading history goes with it.
+          </p>
+          <Button
+            autoFocus
+            variant="outline"
+            onClick={() => setConfirmDelete(false)}
+            className="h-11 flex-1 rounded-[10px] border-nh-border-strong bg-nh-input px-4 sm:flex-none font-display text-sm font-semibold text-nh-text-1"
+          >
+            Keep
+          </Button>
+          <Button
+            onClick={() => { setConfirmDelete(false); onDelete(); }}
+            className="h-11 flex-1 rounded-[10px] bg-destructive px-4 sm:flex-none font-display text-sm font-bold text-white hover:bg-destructive/90"
+          >
+            <Trash2 aria-hidden className="size-4" /> Delete
+          </Button>
+        </div>
+      ) : (
       <div
         className="shrink-0 flex gap-2 px-3.5 pt-2.5 pb-3.5"
         style={{ background: "linear-gradient(to bottom, transparent, var(--nh-surface) 30%)" }}
       >
         <Button
-          onClick={onDelete}
+          onClick={() => setConfirmDelete(true)}
           variant="outline"
           size="icon"
-          className="size-11 rounded-[10px] border bg-nh-input shrink-0"
+          aria-label="Delete title"
+          title="Delete title"
+          className="size-11 rounded-[10px] border bg-nh-input shrink-0 hover:text-destructive"
           style={{ borderColor: "var(--nh-border-strong)" }}
         >
-          <Trash2 className="size-4 text-nh-text-3" />
+          <Trash2 aria-hidden className="size-4 text-nh-text-3" />
         </Button>
         <Button
           onClick={handleRefresh}
           disabled={refreshing}
           variant="outline"
           size="icon"
-          title={`re-scrape metadata from ${siteName(item.source)}`}
+          aria-label={`Update the details from ${siteName(item.source)}`}
+          title={`Update the details from ${siteName(item.source)}`}
           className="size-11 rounded-[10px] border bg-nh-input shrink-0"
           style={{ borderColor: "var(--nh-border-strong)" }}
         >
-          <RefreshCw className={`size-4 text-nh-text-3 ${refreshing ? "animate-spin" : ""}`} />
+          <RefreshCw aria-hidden className={`size-4 text-nh-text-3 ${refreshing ? "animate-spin" : ""}`} />
         </Button>
         <a
           href={itemUrl(item)}
@@ -277,9 +329,10 @@ function DetailModalInner({
           style={{ letterSpacing: "-0.01em" }}
         >
           <span>read on {siteName(item.source)}</span>
-          <ExternalLink className="size-3.5" strokeWidth={2.2} />
+          <ExternalLink aria-hidden className="size-3.5" strokeWidth={2.2} />
         </a>
       </div>
+      )}
     </div>
   );
 

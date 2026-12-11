@@ -20,6 +20,13 @@ describe("daysAgoLabel", () => {
     expect(daysAgoLabel(400)).toBe("1.1 years ago");
   });
 
+  it("does not pluralise one", () => {
+    expect(daysAgoLabel(1)).toBe("yesterday");
+    expect(daysAgoLabel(7)).toBe("1 week ago");
+    expect(daysAgoLabel(30)).toBe("1 month ago");
+    expect(daysAgoLabel(365)).toBe("1 year ago");
+  });
+
   it("scales the short form the same way", () => {
     expect(daysAgoLabel(3, "short")).toBe("3d");
     expect(daysAgoLabel(14, "short")).toBe("2w");

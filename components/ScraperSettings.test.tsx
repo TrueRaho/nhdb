@@ -24,7 +24,7 @@ describe("ScraperSettings", () => {
     expect(screen.getByText(/You need your own before adding titles/)).toBeTruthy();
     expect(screen.getByText(/ngrok installed/)).toBeTruthy();
     expect(screen.getByText("render.yaml")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Read SCRAPER.md for setup instructions" }).getAttribute("href")).toBe("/scraper-guide");
+    expect(screen.getByRole("link", { name: "Setup guide" }).getAttribute("href")).toBe("/scraper-guide");
   });
   it("renders identical markup on every server render", () => {
     // Row keys become input ids; a module-level counter made each request's

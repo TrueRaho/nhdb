@@ -141,6 +141,8 @@ export function ScraperSettings({
   }
 
   const canAdd = rows.length < limit;
+  // The blank row a new account starts with is a form, not a host yet.
+  const filled = rows.filter((r) => r.url.trim()).length;
 
   return (
     <section aria-labelledby={`${idBase}-heading`} className="flex flex-col gap-5">
@@ -148,7 +150,7 @@ export function ScraperSettings({
         <h2 id={`${idBase}-heading`} className="flex items-baseline gap-2.5 font-display text-xl font-bold tracking-[-0.02em]">
           Scraper hosts
           <span className="font-mono text-[10px] font-normal tracking-wider text-nh-text-3 uppercase">
-            {rows.length} / {limit}
+            {filled} / {limit}
           </span>
         </h2>
         <div className="mt-1.5 flex max-w-xl flex-col gap-1 text-sm leading-relaxed text-pretty text-nh-text-2">
@@ -156,7 +158,7 @@ export function ScraperSettings({
           <p>On your computer, set SCRAPER_SECRET and run <code>pnpm scraper</code> with ngrok installed to get a public HTTPS URL.</p>
           <p>Or deploy your own host on Render using <code>render.yaml</code>.</p>
           <p>Add its URL and matching secret below. Hosts are tried top to bottom when one is unreachable.</p>
-          <p><a href="/scraper-guide" target="_blank" rel="noopener noreferrer" className={`text-nh-accent underline ${FOCUS_RING}`}>Read SCRAPER.md for setup instructions</a>.</p>
+          <p><a href="/scraper-guide" target="_blank" rel="noopener noreferrer" className={`text-nh-accent underline ${FOCUS_RING}`}>Setup guide</a></p>
         </div>
       </div>
 
@@ -260,7 +262,7 @@ export function ScraperSettings({
                       htmlFor={fieldId(row.key, "secret")}
                       label="SCRAPER_SECRET"
                       className="mt-3"
-                      hint="Must match SCRAPER_SECRET on that machine. Stored encrypted and never sent back to the browser. Leave empty only for a local scraper started without one."
+                      hint="Must match SCRAPER_SECRET on that machine — pnpm scraper and the Render blueprint will not serve the internet without one. Stored encrypted and never sent back to the browser."
                     >
                       <div className="flex gap-2">
                         <Input
