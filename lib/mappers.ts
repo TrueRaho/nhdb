@@ -1,4 +1,4 @@
-import type { Item } from "./data";
+import type { Item, SeriesBadge } from "./data";
 import type { ScrapeResult } from "./scrape-payload";
 import { isSourceKey, titleUrl } from "./sources";
 import type { TitleWithRelations } from "./titles";
@@ -7,6 +7,15 @@ export type DbTitle = TitleWithRelations;
 
 function daysAgo(date: Date): number {
   return Math.floor((Date.now() - date.getTime()) / 86400000);
+}
+
+/** A gallery page: each row as an Item, with its series badge when it is a part of one. */
+export function galleryItems(rows: readonly DbTitle[], series?: Readonly<Record<number, SeriesBadge>>): Item[] {
+  return rows.map((row) => {
+    const item = dbTitleToItem(row);
+    const badge = series?.[row.hashtag];
+    return badge ? { ...item, series: badge } : item;
+  });
 }
 
 export function dbTitleToItem(title: DbTitle): Item {

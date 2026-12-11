@@ -17,6 +17,8 @@ import { COVER_GLOBAL_BYTES, COVER_GLOBAL_REQUESTS, COVER_USER_BYTES, COVER_USER
 import { markReadSql } from "../lib/read-log";
 import { AUDIT_TITLES_SQL, auditTitleIds, parseAuditTitles } from "../scripts/lib/audit-title-ids";
 import { accountDeletionSql } from "../lib/account-deletion";
+import { mergeTitlesSql } from "../lib/title-merge";
+import { pairVerdictSql } from "../lib/title-pairs";
 
 const databaseUrl = process.env.NHDB_TEST_DATABASE_URL;
 const psql = process.env.PG_BIN_DIR ? join(process.env.PG_BIN_DIR, "psql") : "psql";
@@ -233,6 +235,77 @@ describe.skipIf(!databaseUrl)("multi-user PostgreSQL migration", { timeout: DB_T
     expect(query("SELECT row_to_json(t) FROM titles t ORDER BY hashtag")).toBe(before);
     expect(query("SELECT count(*) FROM scrape_budget WHERE user_id = 'user-a'")).toBe("1");
     expect(query("SELECT count(*) FROM tags WHERE user_id = 'user-a'")).toBe("1");
+  });
+
+  describe("9f_title_pairs", () => {
+    const title = (id: string): ScrapeResult => ({
+      source: "nhentai", source_id: id, url: `https://nhentai.net/g/${id}/`, title_name: "Title",
+      image_link: "", pages: 1, uploaded_at: null, tags: [], artists: [], groups: [], characters: [], parodies: [],
+    });
+    const save = (...ids: string[]) => { for (const id of ids) query(withLiterals(titleUpsertSql("u", title(id)))); };
+    const pair = (user: string, a: number, b: number, verdict = "distinct") =>
+      query(`INSERT INTO title_pairs (user_id, a, b, verdict) VALUES ('${user}', ${a}, ${b}, '${verdict}')`);
+
+    it("stores a pair of one user's titles once, smaller first, and drops it with either title", () => {
+      save("41", "42");
+      expect(() => pair("u", 42, 41)).toThrow(/title_pairs_order_check/);
+      expect(() => pair("u", 41, 42, "same")).toThrow(/title_pairs_verdict_check/);
+      expect(() => pair("u", 41, 999)).toThrow(/title_pairs_b_fkey/);
+      expect(() => pair("other", 41, 42)).toThrow(/title_pairs_a_fkey/);
+      pair("u", 41, 42);
+      expect(() => pair("u", 41, 42)).toThrow(/title_pairs_pkey/);
+      // "Not one work" and "one series" are separate questions…
+      pair("u", 41, 42, "series");
+      // … but a pair holds one series answer.
+      expect(() => pair("u", 41, 42, "not_series")).toThrow(/title_pairs_series_key/);
+      query("DELETE FROM titles WHERE user_id = 'u' AND hashtag = 42");
+      expect(query("SELECT count(*) FROM title_pairs")).toBe("0");
+    });
+
+    it("lets a series answer replace the earlier one and leaves 'distinct' alone", () => {
+      save("41", "42", "43");
+      query(withLiterals(pairVerdictSql("u", [[41, 42]], "distinct")));
+      query(withLiterals(pairVerdictSql("u", [[41, 42]], "distinct")));
+      query(withLiterals(pairVerdictSql("u", [[42, 41], [41, 43]], "series")));
+      query(withLiterals(pairVerdictSql("u", [[41, 42]], "not_series")));
+      expect(query("SELECT a, b, verdict FROM title_pairs ORDER BY a, b, verdict"))
+        .toBe("41|42|distinct\n41|42|not_series\n41|43|series");
+      // A title deleted since the page was drawn fails the answer as a whole.
+      expect(() => query(withLiterals(pairVerdictSql("u", [[41, 43], [41, 999]], "not_series")))).toThrow(/title_pairs_b_fkey/);
+      expect(query("SELECT verdict FROM title_pairs WHERE a = 41 AND b = 43")).toBe("series");
+    });
+
+    it("keeps one copy: the others' reads, last read, added date and custom name move to it", () => {
+      save("41", "42", "43", "44");
+      query(`
+        UPDATE titles SET created_at = '2026-01-01', read_count = 0, alter_name = NULL WHERE user_id = 'u' AND hashtag = 41;
+        UPDATE titles SET created_at = '2025-01-01', read_count = 2, last_read_at = '2025-03-01', alter_name = 'Garden'
+          WHERE user_id = 'u' AND hashtag = 42;
+        UPDATE titles SET created_at = '2025-06-01', read_count = 1, last_read_at = '2025-05-01', alter_name = 'Later'
+          WHERE user_id = 'u' AND hashtag = 43;
+        INSERT INTO read_logs (user_id, hashtag, read_at)
+          VALUES ('u', 42, '2025-02-01'), ('u', 42, '2025-03-01'), ('u', 43, '2025-05-01'), ('u', 44, '2025-07-01');
+        INSERT INTO title_pairs (user_id, a, b, verdict) VALUES ('u', 42, 43, 'distinct');`);
+      const [fold, moveReads, remove] = mergeTitlesSql("u", 41, [42, 43]);
+      const out = query(`BEGIN; ${withLiterals(userWriteLockSql("u"))}; ${withLiterals(fold)};
+        ${withLiterals(moveReads)}; ${withLiterals(remove)}; COMMIT;`);
+      expect(out.split("\n").filter(Boolean).sort()).toEqual(["41", "42", "43"]);
+      expect(query(`SELECT read_count, last_read_at, created_at, alter_name FROM titles
+        WHERE user_id = 'u' AND hashtag = 41`)).toBe("3|2025-05-01 00:00:00|2025-01-01 00:00:00|Garden");
+      expect(query("SELECT hashtag, read_count FROM titles WHERE user_id = 'u' ORDER BY hashtag")).toBe("41|3\n44|0");
+      expect(query("SELECT hashtag, count(*) FROM read_logs WHERE user_id = 'u' GROUP BY hashtag ORDER BY hashtag"))
+        .toBe("41|3\n44|1");
+      expect(query("SELECT count(*) FROM title_pairs")).toBe("0");
+    });
+
+    it("keeps the kept title's own custom name and changes nothing when it is gone", () => {
+      save("41", "42");
+      query("UPDATE titles SET alter_name = 'Mine' WHERE hashtag = 41; UPDATE titles SET alter_name = 'Theirs' WHERE hashtag = 42;");
+      const [fold] = mergeTitlesSql("u", 41, [42]);
+      query(withLiterals(fold));
+      expect(query("SELECT alter_name FROM titles WHERE hashtag = 41")).toBe("Mine");
+      expect(query(withLiterals(mergeTitlesSql("u", 999, [42])[0]))).toBe("");
+    });
   });
 
   describe("9b_usage_budgets", () => {

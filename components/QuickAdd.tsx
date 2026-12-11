@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { NhCover } from "./Primitives";
-import type { Item } from "../lib/data";
+import { sameWorkLabel, seriesPartsHint, seriesPartsOf, type Item } from "../lib/data";
 import type { ScrapeVia } from "../lib/scraper";
 import type { ScrapeResult } from "../lib/scrape-payload";
 import { scrapedToItem } from "../lib/mappers";
@@ -35,7 +35,7 @@ const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 type Phase =
   | { k: "loading"; note: string }
-  | { k: "scraped"; item: Item; raw: ScrapeResult; via?: ScrapeVia }
+  | { k: "scraped"; item: Item; raw: ScrapeResult; via?: ScrapeVia; sameAs: Item[]; seriesParts: number }
   | { k: "existing"; item: Item }
   | { k: "saved"; item: Item }
   | { k: "error"; message: string; needsHost?: boolean };
@@ -88,9 +88,13 @@ export function QuickAdd({ titleRef }: { titleRef: TitleRef }) {
         }
 
         if (res?.ok) {
-          const { scraped, via } = (await res.json()) as { scraped: ScrapeResult; via?: ScrapeVia };
+          const { scraped, via, sameWorks, seriesParts } =
+            (await res.json()) as { scraped: ScrapeResult; via?: ScrapeVia; sameWorks?: Item[]; seriesParts?: number };
           if (ac.signal.aborted) return;
-          setPhase({ k: "scraped", item: scrapedToItem(scraped), raw: scraped, via });
+          const sameAs = Array.isArray(sameWorks) ? sameWorks : [];
+          setPhase({
+            k: "scraped", item: scrapedToItem(scraped), raw: scraped, via, sameAs, seriesParts: seriesPartsOf(seriesParts),
+          });
           return;
         }
 
@@ -208,6 +212,15 @@ export function QuickAdd({ titleRef }: { titleRef: TitleRef }) {
               <div className="font-mono text-[10px] text-nh-text-3">
                 {item.artists[0] ?? "unknown"} · {item.pages}p · {item.tags.length} tags
               </div>
+              {phase.k === "scraped" && phase.sameAs.length > 0 && (
+                // Usually the original of this translation, saved earlier.
+                <p className="font-mono text-[10px] leading-snug text-[#e0a23a]">
+                  same work already in your library: {phase.sameAs.map(sameWorkLabel).join(", ")}
+                </p>
+              )}
+              {phase.k === "scraped" && phase.seriesParts > 0 && (
+                <p className="font-mono text-[10px] leading-snug text-nh-text-2">{seriesPartsHint(phase.seriesParts)}</p>
+              )}
               {phase.k === "existing" && (
                 <div className="flex items-center gap-1 font-mono text-[10px] text-nh-text-3">
                   <Database className="size-3" strokeWidth={2} />

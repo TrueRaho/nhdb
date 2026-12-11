@@ -8,13 +8,15 @@ import { parseScrapePayload, type ScrapeEntity } from "./scrape-payload";
 import { relinkSql, titleUpsertSql, type LinkKind } from "./title-upsert";
 import { parseTitleRef, refLabel, titleUrl, toTitleKey, type TitleKey } from "./sources";
 import { isHashtag } from "./utils";
-import { isOriginalParody } from "./data";
+import { isOriginalParody, type SeriesBadge } from "./data";
 import { DELETE_BATCH } from "./swipe";
 import { consumeUsageBudget, userWriteLockSql } from "./usage-budget";
 import { COMMIT_LIMIT, READ_LIMIT, TITLE_LIMIT, UsageLimitError } from "./usage-limits";
 import { markReadSql } from "./read-log";
 import { buildSearchIndex, searchTitles, type SearchIndex } from "./search";
 import { STRUCTURAL_TAGS } from "./tagstats";
+import { getSeriesIndex } from "./series";
+import { foldSeries, type Card } from "./series-fold";
 
 // Session identity is resolved by callers outside cached scopes. Fail closed if
 // a missing identity reaches this boundary: Prisma omits undefined filters.
@@ -190,6 +192,11 @@ export type QueryParams = {
   read?: "read" | "unread";
   /** Keep only titles with no alter name set (null or empty). */
   noAlter?: boolean;
+  /**
+   * One card per series (lib/series.ts): `total` then counts cards, `titles`
+   * the matching titles. The gallery's default; off lists every part.
+   */
+  groupSeries?: boolean;
   sortField?: SortField;
   sortDir?: "asc" | "desc";
   /** Shuffle seed for sortField "random" — keeps pagination stable within one shuffle. */
@@ -348,6 +355,10 @@ export type QueryResult = {
    * the widening actually added rather than how many tags it added.
    */
   baseTotal?: number;
+  /** How many titles match, when series are folded and `total` counts cards. */
+  titles?: number;
+  /** The page's titles that are parts of a series, by hashtag. */
+  series?: Record<number, SeriesBadge>;
 };
 
 // mulberry32-style integer mix — stable shuffle key for (hashtag, seed).
@@ -389,6 +400,22 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
   const sortField = p.sortField ?? "added-at";
   const sortDir = p.sortDir ?? "desc";
 
+  const seriesIndex = await getSeriesIndex(userId);
+  const fold = p.groupSeries === true && seriesIndex.series.length > 0;
+  /** Badges for the page's parts of a series; a folded card's carry how many parts matched. */
+  const badges = (hashtags: readonly number[], cards?: ReadonlyMap<number, Card>) => {
+    const out: Record<number, SeriesBadge> = {};
+    for (const h of hashtags) {
+      const s = seriesIndex.of[h];
+      if (s === undefined) continue;
+      const matching = cards?.get(h)?.matching;
+      out[h] = matching === undefined
+        ? { size: seriesIndex.series[s].length }
+        : { size: seriesIndex.series[s].length, matching };
+    }
+    return out;
+  };
+
   // Two orders are computed in app code over the filtered set's keys, then one
   // page of rows is read in that order:
   //   * "random" — a deterministic per-seed shuffle: "load more" pages stay
@@ -399,9 +426,16 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
   //     result; whether the owner filter reaches that aggregate is left to the
   //     planner. Counting only this collection's links is bounded by the title
   //     cap whatever the planner does.
-  if (sortField === "random" || sortField === "tag-count") {
+  // Folding series takes the same path in any order: a page of cards is only
+  // known once every matching key is.
+  if (sortField === "random" || sortField === "tag-count" || fold) {
+    const appOrder = sortField === "random" || sortField === "tag-count";
     const [matching, tagCounts] = await Promise.all([
-      prisma.title.findMany({ where, select: { hashtag: true } }),
+      prisma.title.findMany({
+        where,
+        select: { hashtag: true, readCount: true },
+        ...(appOrder ? {} : { orderBy: buildOrderBy(sortField, sortDir) }),
+      }),
       sortField === "tag-count"
         ? prisma.$queryRaw<{ hashtag: number; n: number }[]>(Prisma.sql`
             SELECT hashtag, COUNT(*)::int AS n FROM titlestotags WHERE user_id = ${userId} GROUP BY hashtag
@@ -415,7 +449,7 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
         .map(({ hashtag }) => ({ hashtag, key: hashMix(hashtag, seed) }))
         .sort((a, b) => a.key - b.key || a.hashtag - b.hashtag)
         .map((r) => r.hashtag);
-    } else {
+    } else if (sortField === "tag-count") {
       // Same order as the Prisma sort it replaces: untagged titles count 0,
       // and the unique hashtag (desc) breaks ties for stable pagination.
       const countOf = new Map(tagCounts.map((r) => [r.hashtag, Number(r.n)]));
@@ -424,16 +458,30 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
         .map(({ hashtag }) => ({ hashtag, n: countOf.get(hashtag) ?? 0 }))
         .sort((a, b) => sign * (a.n - b.n) || b.hashtag - a.hashtag)
         .map((r) => r.hashtag);
+    } else {
+      ordered = matching.map((r) => r.hashtag);
     }
-    const page = ordered.slice(offset, offset + limit);
-    if (page.length === 0) return { items: [], total: matching.length, baseTotal: await baseTotal };
+    let page: number[], total: number, cardOf: Map<number, Card> | undefined;
+    if (fold) {
+      const unread = new Set(matching.filter((r) => r.readCount === 0).map((r) => r.hashtag));
+      const cards = foldSeries(ordered, seriesIndex, unread);
+      const slice = cards.slice(offset, offset + limit);
+      cardOf = new Map(slice.map((c) => [c.hashtag, c]));
+      page = slice.map((c) => c.hashtag);
+      total = cards.length;
+    } else {
+      page = ordered.slice(offset, offset + limit);
+      total = matching.length;
+    }
+    const titles = fold ? matching.length : undefined;
+    if (page.length === 0) return { items: [], total, baseTotal: await baseTotal, titles, series: {} };
     const items = await prisma.title.findMany({
       where: { userId, hashtag: { in: page } },
       include: titleInclude,
     });
     const order = new Map(page.map((h, i) => [h, i]));
     items.sort((a, b) => (order.get(a.hashtag) ?? 0) - (order.get(b.hashtag) ?? 0));
-    return { items, total: matching.length, baseTotal: await baseTotal };
+    return { items, total, baseTotal: await baseTotal, titles, series: badges(page, cardOf) };
   }
 
   const [items, total] = await Promise.all([
@@ -446,7 +494,24 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
     }),
     prisma.title.count({ where }),
   ]);
-  return { items, total, baseTotal: await baseTotal };
+  return { items, total, baseTotal: await baseTotal, series: badges(items.map((t) => t.hashtag)) };
+}
+
+/**
+ * The parts of the title's series in reading order, for the details' strip;
+ * [] when it is not part of one. Read live, like the add flow's lookups: the
+ * strip shows which parts are read.
+ */
+export async function getSeriesParts(userId: string, hashtag: number): Promise<TitleWithRelations[]> {
+  assertUserId(userId);
+  if (!isHashtag(hashtag)) return [];
+  const index = await getSeriesIndex(userId);
+  const s = index.of[hashtag];
+  if (s === undefined) return [];
+  const parts = index.series[s];
+  const rows = await getTitlesByHashtags(userId, [...parts]);
+  const order = new Map(parts.map((h, i) => [h, i]));
+  return rows.sort((a, b) => (order.get(a.hashtag) ?? 0) - (order.get(b.hashtag) ?? 0));
 }
 
 /**

@@ -1,12 +1,12 @@
 "use client";
 
 import { memo } from "react";
-import { BookOpen, Eye } from "lucide-react";
+import { BookOpen, Eye, Layers } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { NhCover } from "./Primitives";
 import { useRovingFocus } from "./useRovingFocus";
 import { cn, daysAgoLabel } from "../lib/utils";
-import type { Item } from "../lib/data";
+import type { Item, SeriesBadge } from "../lib/data";
 
 type Density = "comfortable" | "compact";
 
@@ -17,9 +17,16 @@ type Density = "comfortable" | "compact";
 export type WidenedBy = "related" | "inferred";
 
 /** "12 of 40 titles", plus how many of the 12 only the widening brought in. */
-export function resultCount(total: number, totalEver: number, baseTotal: number | undefined): string {
-  const widened = baseTotal !== undefined && total > baseTotal ? total - baseTotal : 0;
-  return `${total} of ${totalEver} titles${widened ? ` · ${widened} via related or inferred tags` : ""}`;
+/**
+ * "40 of 734 titles", plus how many cards they take when series are folded
+ * (`total` then counts cards and `titles` the titles) and how many the
+ * widening added.
+ */
+export function resultCount(total: number, totalEver: number, baseTotal: number | undefined, titles?: number): string {
+  const matching = titles ?? total;
+  const widened = baseTotal !== undefined && matching > baseTotal ? matching - baseTotal : 0;
+  const cards = titles !== undefined && total < titles ? ` · ${total} cards` : "";
+  return `${matching} of ${totalEver} titles${cards}${widened ? ` · ${widened} via related or inferred tags` : ""}`;
 }
 
 const overlayBadgeClass =
@@ -29,6 +36,20 @@ const WIDENED_HINT: Record<WidenedBy, string> = {
   related: "Not tagged with your selection: matched through a related tag",
   inferred: "Not tagged with your selection: its tags were inferred from similar titles",
 };
+
+/** "series · 3", or "2 of 3" when the query matched only some of the parts. */
+export function seriesBadge(series: SeriesBadge): string {
+  return series.matching !== undefined && series.matching < series.size
+    ? `${series.matching} of ${series.size}`
+    : `series · ${series.size}`;
+}
+
+function seriesHint(series: SeriesBadge): string {
+  if (series.matching === undefined) return `One of ${series.size} parts of a series`;
+  return series.matching < series.size
+    ? `${series.matching} of the ${series.size} parts of this series match; opens where you are in it`
+    : `A series of ${series.size} parts; opens where you are in it`;
+}
 
 /** How many covers load at once instead of lazily: the first rows of either grid. */
 export const EAGER_COVERS = 6;
@@ -66,14 +87,33 @@ export const GalleryCard = memo(function GalleryCard({
   const artist = item.artists[0];
   const roving = useRovingFocus((artist ? 1 : 0) + tagsToShow.length);
   const tagIndex = artist ? 1 : 0;
+  const folded = item.series?.matching !== undefined;
 
   return (
     <div
       className="group/card relative flex flex-col gap-1.5 min-w-0"
       style={{ contentVisibility: "auto", containIntrinsicSize: "0 300px" } as React.CSSProperties}
     >
-      <div className="relative">
+      <div className={cn("relative", folded && "mt-1.5")}>
+        {/* A folded series reads as a stack: the edges of the parts behind it. */}
+        {folded && (
+          <>
+            <div aria-hidden className="absolute inset-x-3 -top-1.5 h-3 rounded-t-[var(--nh-radius-card)] border border-nh-border bg-nh-surface-2 opacity-60" />
+            <div aria-hidden className="absolute inset-x-1.5 -top-0.75 h-3 rounded-t-[var(--nh-radius-card)] border border-nh-border bg-nh-surface-2" />
+          </>
+        )}
         <NhCover item={item} size={isCompact ? "sm" : "card"} eager={eager} />
+        {item.series && (
+          <Badge
+            className={cn(overlayBadgeClass, "absolute top-1.5 left-1.5")}
+            style={{ background: "rgba(0,0,0,0.55)" }}
+            title={seriesHint(item.series)}
+          >
+            <Layers strokeWidth={2} aria-hidden />
+            {seriesBadge(item.series)}
+            <span className="sr-only">: {seriesHint(item.series)}</span>
+          </Badge>
+        )}
         <div className="absolute top-1.5 right-1.5 flex flex-col items-end gap-1">
           <Badge className={overlayBadgeClass} style={{ background: "rgba(0,0,0,0.55)" }}>
             <BookOpen strokeWidth={2} aria-hidden />

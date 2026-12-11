@@ -2,21 +2,23 @@
 
 import { updateTag } from "next/cache";
 import { requireUserId } from "../lib/session";
-import { titlesListTag, datasetTag, statsTag, titleTag, similarTag, similarAnyTag } from "../lib/cache-tags";
+import { titlesListTag, datasetTag, statsTag, titleTag, similarTag, similarAnyTag, seriesTag } from "../lib/cache-tags";
 import {
   deleteTitle, deleteTitles, markRead, updateAlterName, upsertScrapedTitle,
   queryTitles, getStats, getSimilar, getTitle, getTitlesByHashtags, getTitlesByRefs, getTagAffinity,
-  getGhostTagsFor, getUnnamedHashtags,
+  getGhostTagsFor, getUnnamedHashtags, getSeriesParts,
   type QueryParams, type TagAffinityParams,
 } from "../lib/titles";
 import { isHashtag } from "../lib/utils";
 import { parseRefKey, parseTitleRef, refKey, type TitleKey } from "../lib/sources";
 import { CARD_BATCH } from "../lib/swipe";
-import { dbTitleToItem } from "../lib/mappers";
+import { dbTitleToItem, galleryItems } from "../lib/mappers";
 import type { Item } from "../lib/data";
 import type { ScrapeResult } from "../lib/scrape-payload";
 import { UsageLimitError } from "../lib/usage-limits";
 import { MAX_COMMIT_BATCH } from "../lib/commit-batch";
+import { markDistinct, mergeDuplicates } from "../lib/duplicates";
+import { confirmSeries, leaveSeries, rejectSeries } from "../lib/series";
 
 // Every write that adds, changes or removes titles invalidates the same reads,
 // so they all end here and a new write path cannot forget one. updateTag gives
@@ -131,10 +133,12 @@ export async function updateAlterNameAction(hashtag: number, alterName: string) 
   updateTag(statsTag(userId)); // alterName feeds stats.recentSessions.name / mostRead.alterName
 }
 
-export async function queryTitlesAction(params: QueryParams): Promise<{ items: Item[]; total: number; baseTotal?: number }> {
+export async function queryTitlesAction(
+  params: QueryParams,
+): Promise<{ items: Item[]; total: number; baseTotal?: number; titles?: number }> {
   const userId = await requireUserId();
   const res = await queryTitles(userId, params);
-  return { items: res.items.map(dbTitleToItem), total: res.total, baseTotal: res.baseTotal };
+  return { items: galleryItems(res.items, res.series), total: res.total, baseTotal: res.baseTotal, titles: res.titles };
 }
 
 // timeZone comes from the browser (Intl.resolvedOptions) — the hour-of-day and
@@ -223,4 +227,82 @@ export async function deleteTitlesAction(hashtags: number[]): Promise<number[]> 
   const deleted = await deleteTitles(userId, hashtags);
   if (deleted.length > 0) invalidateTitles(userId, deleted);
   return deleted;
+}
+
+// --- One work saved twice (app/duplicates) ---
+
+// Keep one title of a group /duplicates lists and fold the others into it:
+// their reads, custom name and added date move over, then they are deleted
+// (lib/duplicates.ts). Failures travel as data — a thrown error is redacted in
+// production — and only our own messages are shown.
+export async function mergeDuplicatesAction(keep: number, drop: number[]): Promise<{ deleted: number[] } | { error: string }> {
+  const userId = await requireUserId();
+  try {
+    const deleted = await mergeDuplicates(userId, keep, drop);
+    invalidateTitles(userId, [keep, ...deleted]);
+    return { deleted };
+  } catch (error) {
+    if (error instanceof Error && error.name === "ValidationError") return { error: error.message };
+    console.error("merging duplicates failed:", error);
+    return { error: "Could not merge these titles. Try again." };
+  }
+}
+
+// "Not the same work": the group is never listed again. Touches no title, so
+// no cached read changes.
+export async function markDistinctAction(hashtags: number[]): Promise<{ ok: true } | { error: string }> {
+  const userId = await requireUserId();
+  try {
+    await markDistinct(userId, hashtags);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof Error && error.name === "ValidationError") return { error: error.message };
+    console.error("ruling duplicates out failed:", error);
+    return { error: "Could not save that. Try again." };
+  }
+}
+
+// A title's series for the details' strip, in reading order; [] when it is
+// not part of one.
+export async function getSeriesAction(hashtag: number): Promise<Item[]> {
+  const userId = await requireUserId();
+  return (await getSeriesParts(userId, hashtag)).map(dbTitleToItem);
+}
+
+// The user's answers about series change no title, only which titles fold
+// into one card: the series index and the gallery's pages.
+function invalidateSeries(userId: string) {
+  updateTag(seriesTag(userId));
+  updateTag(titlesListTag(userId));
+}
+
+async function answerSeries(
+  userId: string, what: string, answer: () => Promise<unknown>,
+): Promise<{ ok: true } | { error: string }> {
+  try {
+    await answer();
+    invalidateSeries(userId);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof Error && error.name === "ValidationError") return { error: error.message };
+    console.error(`${what} failed:`, error);
+    return { error: "Could not save that. Try again." };
+  }
+}
+
+// "One series" / "not a series" on a suggestion of /duplicates.
+export async function confirmSeriesAction(hashtags: number[]): Promise<{ ok: true } | { error: string }> {
+  const userId = await requireUserId();
+  return answerSeries(userId, "confirming a series", () => confirmSeries(userId, hashtags));
+}
+
+export async function rejectSeriesAction(hashtags: number[]): Promise<{ ok: true } | { error: string }> {
+  const userId = await requireUserId();
+  return answerSeries(userId, "rejecting a series", () => rejectSeries(userId, hashtags));
+}
+
+// "Not part of this series" in a title's details.
+export async function leaveSeriesAction(hashtag: number): Promise<{ ok: true } | { error: string }> {
+  const userId = await requireUserId();
+  return answerSeries(userId, "leaving a series", () => leaveSeries(userId, hashtag));
 }

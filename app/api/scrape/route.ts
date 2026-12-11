@@ -15,6 +15,8 @@ import { scrapeTitle, ScrapeError, type ScrapeVia } from "@/lib/scraper";
 import { parseScrapePayload, scrapedRef, type ScrapeResult } from "@/lib/scrape-payload";
 import { parseTitleRef, refKey, siteName, type TitleRef } from "@/lib/sources";
 import { upsertScrapedTitle } from "@/lib/titles";
+import { findSameWorks } from "@/lib/duplicates";
+import { countSeriesParts } from "@/lib/series";
 
 // The proxied browser fallback (esp. on Render) can take ~15-30s; let the
 // function wait it out instead of the platform's short default timeout.
@@ -214,6 +216,35 @@ function quotaResponse(error: UsageLimitError) {
   });
 }
 
+// A preview also says which titles already in the collection are this work
+// saved before — the original of a translation, say (lib/duplicates.ts), so the
+// add list can warn before the save. Only a hint: a failure must not cost the
+// scrape the user already paid for.
+async function sameWorksOf(userId: string, scraped: ScrapeResult) {
+  try {
+    return await findSameWorks(userId, scraped);
+  } catch (e) {
+    console.error("same-work lookup failed:", e);
+    return [];
+  }
+}
+
+/** How many parts of the title's series are already saved; 0 on failure, like sameWorksOf. */
+async function seriesPartsOf(userId: string, scraped: ScrapeResult) {
+  try {
+    return await countSeriesParts(userId, scraped);
+  } catch (e) {
+    console.error("series lookup failed:", e);
+    return 0;
+  }
+}
+
+/** What a preview answers: the title, and what the collection already holds of it. */
+async function preview(userId: string, scraped: ScrapeResult, via: string) {
+  const [sameWorks, seriesParts] = await Promise.all([sameWorksOf(userId, scraped), seriesPartsOf(userId, scraped)]);
+  return NextResponse.json({ scraped, via, sameWorks, seriesParts });
+}
+
 export async function POST(req: Request) {
   // Authentication/setup time also spends this allowance; leave ten seconds
   // under maxDuration for validation and persistence after outbound work.
@@ -360,7 +391,7 @@ export async function POST(req: Request) {
         continue;
       }
       const { scraped, via } = result;
-      if (body.persist === false) return NextResponse.json({ scraped, via });
+      if (body.persist === false) return preview(userId, scraped, via);
       try {
         const saved = await upsertScrapedTitle(userId, scraped);
         invalidateAfterUpsert(userId, saved.hashtag);
@@ -380,7 +411,7 @@ export async function POST(req: Request) {
   try {
     const { scraped, via } = await scrapeTitle(ref, { apiKey });
     if (body.persist === false) {
-      return NextResponse.json({ scraped, via });
+      return preview(userId, scraped, via);
     }
     const saved = await upsertScrapedTitle(userId, scraped);
     invalidateAfterUpsert(userId, saved.hashtag);

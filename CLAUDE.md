@@ -508,6 +508,81 @@ sole male". The row names the rarest shared tags, so the reason is visible.
 Every title write busts `similar:<userId>`, which the weights need: they move
 with the collection's size and the tags' counts.
 
+### Duplicates (migration `9f_title_pairs`)
+
+One work saved under two ids — in the owner's collection always an original
+and, months later, its translation. `lib/title-relation.ts` (client-safe, pure)
+decides from the names alone, among titles sharing an artist or a group (titles
+crediting nobody only with each other, at 0.9): one pair of name halves shares
+≥ 80% of its words, and nothing says "another part" — numbers in any half, a
+part word (zenpen/kouhen, jou/chuu/ge, after…), one word swapped for another
+(volume names), or, in the full printed titles, a different bracketed part
+("(1)", "(Zenpen)", "(Zero)") or event. Measured on 208 public galleries
+against their Japanese titles: precision 0.93, recall 0.90. Tags and page
+counts were tried and lost (an artist's series shares its tags; two scans of
+one work differ by pages), so don't add them back as evidence.
+
+**The full title is load-bearing.** The display name drops the trailing
+brackets where chapters are numbered: before `pnpm rescrape --full-title`, six
+chapters "(1)"…"(6)" of one series read as one work. `/duplicates` says so on a
+group whose titles have no full title.
+
+- `/api/scrape` answers a preview with `sameWorks` (`findSameWorks`: only titles
+  crediting the new one's people are read; a failure is logged and gives `[]`,
+  never a failed scrape). The add list and quick add warn; saving is still allowed.
+- `/duplicates` (linked from `/account`, its own segment) lists the groups,
+  uncached like the add flow's lookups. "Keep this one" runs
+  `lib/title-merge.ts` under the user's lock: the others' reads, latest read,
+  earliest added date and (when the kept one has none) oldest custom name move
+  over, the read log is re-pointed, then ONE `DELETE`. It merges only titles
+  the server itself still groups, so a stale page cannot fold two works together.
+- "Different works" stores every pair in `title_pairs` (smaller hashtag first,
+  composite FKs with `ON DELETE CASCADE`, so account deletion and title deletes
+  need no extra step). `verdict` is CHECKed to `'distinct'`, `'series'`,
+  `'not_series'`; a new kind of decision widens the CHECK in a later migration.
+  The verdict is part of the key (a pair can be "not one work" and "one series"
+  at once); the partial unique index `title_pairs_series_key` keeps ONE series
+  answer per pair, and `pairVerdictSql` (`lib/title-pairs.ts`) upserts on it.
+
+### Series (`lib/series.ts`, same migration)
+
+Parts of one story saved as separate titles. `findSeries` in
+`lib/title-relation.ts`: among titles sharing an artist or a group (a title
+crediting nobody joins no series), the printed titles — without
+[credits], {groups} and the leading (event) — are the same once part words are
+set aside (numbers, roman numerals, zenpen/kouhen, month names, after…), on at
+least 2 shared words. Measured on the owner's collection with full titles:
+43 series of 112 titles, all real, 69 cards fewer. Looser likenesses (one name
+holds the other; ≤ 2 words swapped with ≥ 3 shared) found 18 more series and
+about three mistakes, so they are only **suggested** on `/duplicates`; the
+answer is stored on the likenesses (`links`) that made the suggestion. One work
+is never a series relation of itself (`sameWork` is asked first).
+
+- **Computed, not stored**: `getSeriesIndex` is `"use cache"` under `dataset`
+  (every title write) and `seriesTag` (the answers); 734 titles take ~35 ms.
+  Answers are checked against an uncached build, like `/duplicates`.
+- **Reading order** (`orderParts`): the part words each name carries beyond
+  those every part shares (a particle "ni" is not a part number) — none = 1,
+  zero 0, zenpen/jou 1 < chuu 2 < kouhen/ge 3, months in order, after/omake
+  last — then upload date, then hashtag. Part numbers in the full title's
+  round brackets count; magazine issues do not.
+- **The gallery folds a series into one card** (`QueryParams.groupSeries`, the
+  default; "series: one card / every part" in the status filters). Folding goes
+  through the app-ordered path in `queryTitles`: every matching key in the
+  query's order, `foldSeries` (`lib/series-fold.ts`), then one page of rows. The
+  card sits where its best-placed matching part is and shows the first
+  **unread** matching part in reading order (all read: the first). `total` then
+  counts cards and `titles` the matching titles; `baseTotal` stays in titles.
+  Every result carries `Item.series` (`{size, matching?}`) for the badge.
+- The details show every part (`SeriesStrip`, read live through
+  `getSeriesParts`) and "not part of this series", which stores `not_series`
+  with each other part and re-reads the gallery's first page.
+- `/api/scrape` answers a preview with `seriesParts` (`countSeriesParts`): the
+  saved parts of the series it continues, the title's own saved copy excluded;
+  a failure gives 0. The add list and quick add say so; it is not a warning.
+- Series answers bust `seriesTag` and `titlesListTag` only: no title changes.
+  Stats, the read log and swipe ignore series.
+
 ### Search box (`lib/search.ts`)
 
 The box forgives: a query is split into words, and a title matches when every

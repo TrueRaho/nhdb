@@ -46,6 +46,8 @@ model Title {
   parodies   TitleParody[]
   tags       TitleTag[]
   readLogs   ReadLog[]
+  pairsAsA   TitlePair[] @relation("pairA")
+  pairsAsB   TitlePair[] @relation("pairB")
 
   @@id([userId, hashtag])
   @@unique([userId, source, sourceId])
@@ -269,4 +271,23 @@ model Favorite {
 
   @@id([userId, kind, name])
   @@map("favorites")
+}
+
+// What the user decided about two titles the app paired up (migration
+// 9f_title_pairs): 'distinct' ("not the same work" on /duplicates), 'series'
+// or 'not_series' (lib/series.ts). Smaller hashtag first; deleting either
+// title deletes the row. A partial unique index the schema cannot express,
+// title_pairs_series_key, keeps one series answer per pair.
+model TitlePair {
+  userId    String   @map("user_id") @db.VarChar(64)
+  a         Int
+  b         Int
+  verdict   String   @db.VarChar(16)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  titleA    Title    @relation("pairA", fields: [userId, a], references: [userId, hashtag], onDelete: Cascade, onUpdate: NoAction, map: "title_pairs_a_fkey")
+  titleB    Title    @relation("pairB", fields: [userId, b], references: [userId, hashtag], onDelete: Cascade, onUpdate: NoAction, map: "title_pairs_b_fkey")
+
+  @@id([userId, a, b, verdict])
+  @@index([userId, b])
+  @@map("title_pairs")
 }

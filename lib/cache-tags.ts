@@ -39,3 +39,10 @@ export const similarAnyTag = (userId: string) => `similar:${userId}`;
 
 /** getFavoriteKeys: which names the gallery's stars show as favourites. */
 export const favoritesTag = (userId: string) => `favorites:${userId}`;
+
+/**
+ * getSeriesIndex (lib/series.ts): which titles are parts of one series. Also
+ * cached under `dataset`, which every title write busts; this tag is for the
+ * user's series answers, which change no title.
+ */
+export const seriesTag = (userId: string) => `series:${userId}`;

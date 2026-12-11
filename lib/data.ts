@@ -34,6 +34,16 @@ export type Item = {
   groups: string[];
   parodies: string[];
   characters: string[];
+  /** The title's series (lib/series.ts), when it is a part of one; only on gallery results. */
+  series?: SeriesBadge;
+};
+
+/** What a gallery card says about its series. */
+export type SeriesBadge = {
+  /** Parts in the collection. */
+  size: number;
+  /** Parts the query matched, when the series is folded into this one card. */
+  matching?: number;
 };
 
 type Sourced = Pick<Item, "source" | "sourceId">;
@@ -42,6 +52,21 @@ export const itemRef = (item: Sourced): TitleKey => ({ source: item.source, id: 
 
 /** "#177013" for nhentai (as ever), "hitomi 1234567" for the rest. */
 export const itemLabel = (item: Sourced): string => refLabel(itemRef(item));
+
+/** The add flow's note on a title that continues a series of the collection (lib/series.ts). */
+export function seriesPartsHint(parts: number): string {
+  return `continues a series: ${parts} ${parts === 1 ? "part" : "parts"} already in your library`;
+}
+
+/** The count a preview answered, or 0 for anything that is not one. */
+export const seriesPartsOf = (value: unknown): number =>
+  typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 0;
+
+/** A title already in the collection, named for the add flow's "same work" warning: id, custom name, pages. */
+export function sameWorkLabel(item: Item): string {
+  const name = item.alterName ? ` “${item.alterName}”` : "";
+  return `${itemLabel(item)}${name} · ${item.pages}p`;
+}
 
 /** The title's page on its own site. */
 export const itemUrl = (item: Pick<Item, "url">): string => item.url;

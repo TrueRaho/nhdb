@@ -7,7 +7,7 @@ import NhdbApp from "../components/NhdbApp";
 import { queryTitles, getDataset } from "../lib/titles";
 import { getFavoriteKeys } from "../lib/favorites";
 import { hasScraperHost } from "../lib/scraper-endpoints";
-import { dbTitleToItem } from "../lib/mappers";
+import { galleryItems } from "../lib/mappers";
 
 const PAGE_SIZE = 60;
 
@@ -15,12 +15,12 @@ async function CollectionLoader() {
   const userId = await requireUserIdOrRedirect();
   const user = await getSessionUser();
   const [query, dataset, favoriteKeys, scraperReady] = await Promise.all([
-    queryTitles(userId, { limit: PAGE_SIZE, offset: 0, sortField: "added-at", sortDir: "desc" }),
+    queryTitles(userId, { limit: PAGE_SIZE, offset: 0, sortField: "added-at", sortDir: "desc", groupSeries: true }),
     getDataset(userId),
     getFavoriteKeys(userId),
     hasScraperHost(userId),
   ]);
-  const items = query.items.map(dbTitleToItem);
+  const items = galleryItems(query.items, query.series);
   return (
     <>
     <AccountControls userId={userId} email={user?.email ?? ""} name={user?.name ?? ""} />
@@ -29,6 +29,7 @@ async function CollectionLoader() {
       userId={userId}
       initialItems={items}
       initialTotal={query.total}
+      initialTitleTotal={query.titles}
       dataset={dataset}
       pageSize={PAGE_SIZE}
       favoriteKeys={favoriteKeys}

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // queryTitles reaches the database and, being a "use cache" function, the
 // request-scoped cache API. Both are stubbed so the test can inspect the
@@ -40,10 +40,16 @@ const { findMany, count, queryRaw, db, transaction } = vi.hoisted(() => {
 });
 vi.mock("./db", () => ({ prisma: { ...db, $transaction: transaction } }));
 vi.mock("next/cache", () => ({ cacheTag: vi.fn(), cacheLife: vi.fn() }));
+// The series index has its own tests (lib/title-relation, lib/series-fold);
+// here it is whatever a test sets, and no series by default.
+const { seriesIndex } = vi.hoisted(() => ({
+  seriesIndex: { current: { series: [] as number[][], of: {} as Record<number, number>, suggestions: [] } },
+}));
+vi.mock("./series", () => ({ getSeriesIndex: vi.fn(async () => seriesIndex.current) }));
 
 import { cacheTag } from "next/cache";
 import {
-  deleteTitle, deleteTitles, getDataset, getGhostIndex, getGhostTagsFor, getSimilar,
+  deleteTitle, deleteTitles, getDataset, getGhostIndex, getGhostTagsFor, getSeriesParts, getSimilar,
   getStats, getTagAffinity, getTitle, getTitlesByHashtags, getTitlesByRefs, getUnnamedHashtags, markRead,
   queryTitles, updateAlterName, upsertScrapedTitle, type QueryParams,
 } from "./titles";
@@ -423,6 +429,70 @@ describe("scrape payload validation", () => {
     // links on the site are kept
     const artists = queryRaw.mock.calls.map(([q]) => q).find((q) => q.strings.join("").includes('INSERT INTO "artists"'))!;
     expect(artists.values).toEqual([USER, "artist", `${NH}/artist/artist/`, 10]);
+  });
+});
+
+describe("queryTitles — series", () => {
+  // Series 0 is read in the order 3, 1, 2 (the names decide that, not the
+  // hashtags); 9 is a title of its own.
+  const SERIES = { series: [[3, 1, 2]], of: { 3: 0, 1: 0, 2: 0 }, suggestions: [] };
+  const keyRows = (rows: [number, number][]) => rows.map(([hashtag, readCount]) => ({ hashtag, readCount }));
+  const pageRows = ({ where }: { where?: unknown }) =>
+    ((where as { hashtag: { in: number[] } }).hashtag.in).map((hashtag) => ({ hashtag }));
+
+  beforeEach(() => { seriesIndex.current = SERIES; });
+  afterEach(() => { seriesIndex.current = { series: [], of: {}, suggestions: [] }; });
+
+  it("folds a series into one card where its best-placed part is, opening at the first unread part", async () => {
+    // Newest first: 1, 9, 2, 3. Part 3 (first in the series) is read, so the
+    // card opens at 1, the first unread one.
+    findMany
+      .mockResolvedValueOnce(keyRows([[1, 0], [9, 0], [2, 0], [3, 4]]))
+      .mockImplementationOnce(async (args) => pageRows(args));
+    const res = await queryTitles(USER, { groupSeries: true });
+    expect(res.items.map((t) => t.hashtag)).toEqual([1, 9]);
+    expect(res).toMatchObject({ total: 2, titles: 4, series: { 1: { size: 3, matching: 3 } } });
+    // The keys are read in the query's own order, then one page of rows.
+    expect(findMany.mock.calls[0][0]).toMatchObject({
+      select: { hashtag: true, readCount: true },
+      orderBy: [{ createdAt: "desc" }, { hashtag: "desc" }],
+    });
+  });
+
+  it("says how many parts matched, and opens the first of them once all are read", async () => {
+    findMany
+      .mockResolvedValueOnce(keyRows([[2, 1], [9, 0], [1, 2]]))
+      .mockImplementationOnce(async (args) => pageRows(args));
+    const res = await queryTitles(USER, { groupSeries: true, read: "read" });
+    expect(res.items.map((t) => t.hashtag)).toEqual([1, 9]);
+    expect(res.series).toEqual({ 1: { size: 3, matching: 2 } });
+  });
+
+  it("pages through cards, not titles", async () => {
+    findMany
+      .mockResolvedValueOnce(keyRows([[1, 0], [2, 0], [3, 0], [9, 0]]))
+      .mockImplementationOnce(async (args) => pageRows(args));
+    const res = await queryTitles(USER, { groupSeries: true, limit: 1, offset: 1 });
+    expect(res.items.map((t) => t.hashtag)).toEqual([9]);
+    expect(res).toMatchObject({ total: 2, titles: 4, series: {} });
+  });
+
+  it("lists every part with its series' size when folding is off", async () => {
+    findMany.mockResolvedValueOnce([{ hashtag: 2 }, { hashtag: 9 }]);
+    count.mockResolvedValueOnce(2);
+    const res = await queryTitles(USER, {});
+    expect(res.series).toEqual({ 2: { size: 3 } });
+    expect(res.titles).toBeUndefined();
+    expect(findMany.mock.calls[0][0]).toHaveProperty("take");
+  });
+
+  it("reads a title's parts in reading order, and none for a title on its own", async () => {
+    findMany.mockResolvedValueOnce([{ hashtag: 1 }, { hashtag: 2 }, { hashtag: 3 }]);
+    expect((await getSeriesParts(USER, 2)).map((t) => t.hashtag)).toEqual([3, 1, 2]);
+    expect(findMany.mock.calls[0][0]).toMatchObject({ where: { userId: USER, hashtag: { in: [3, 1, 2] } } });
+    findMany.mockClear();
+    expect(await getSeriesParts(USER, 9)).toEqual([]);
+    expect(findMany).not.toHaveBeenCalled();
   });
 });
 
