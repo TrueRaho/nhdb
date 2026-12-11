@@ -66,6 +66,13 @@ pnpm rescrape       # bulk re-scrape via the running app's /api/scrape
   builds the server methods on a context that skips that write mid-render, and
   `proxy.ts` forwards the cache cookie it re-issues into the rendered request.
   Don't swap `auth` back to plain `createNeonAuth(...)`.
+- **The browser auth client throws; it does not return `{ error }`.** Its fetch
+  hook rejects every failed request with an `AuthApiError` carrying a
+  *normalized* code (`invalid_credentials`, `email_not_confirmed`, …; OTP
+  errors keep only their text). Read failures through `lib/auth/errors.ts`
+  in a `catch` — checking `result.error` alone reported a wrong password as
+  "could not reach the sign-in service". Managed Auth cannot change a user's
+  email address; name, password and the OTP password reset work.
 - **Leaving a page does not unmount it.** With Cache Components, Next keeps up
   to 3 visited routes alive in React `<Activity>` (hidden, `display: none`):
   coming back shows the same state, and every effect runs again (verified in

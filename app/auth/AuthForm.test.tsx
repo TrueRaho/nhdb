@@ -2,29 +2,63 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { signIn, signUp, sendVerificationEmail, getSession, verifyEmailOtp } = vi.hoisted(() => ({
+const { signIn, signUp, sendVerificationEmail, getSession, verifyEmailOtp, forgetPassword, resetPassword } = vi.hoisted(() => ({
   signIn: vi.fn(), signUp: vi.fn(), sendVerificationEmail: vi.fn(), getSession: vi.fn(), verifyEmailOtp: vi.fn(),
+  forgetPassword: vi.fn(), resetPassword: vi.fn(),
 }));
-vi.mock("@/lib/auth/client", () => ({ authClient: { signIn: { email: signIn }, signUp: { email: signUp }, sendVerificationEmail, getSession, emailOtp: { verifyEmail: verifyEmailOtp } } }));
+vi.mock("@/lib/auth/client", () => ({ authClient: {
+  signIn: { email: signIn }, signUp: { email: signUp }, sendVerificationEmail, getSession,
+  emailOtp: { verifyEmail: verifyEmailOtp, resetPassword }, forgetPassword: { emailOtp: forgetPassword },
+} }));
 vi.mock("@/components/SignOutButton", () => ({ SignOutButton: () => <button>Sign out</button> }));
+import { AuthApiError } from "@neondatabase/auth/next";
 import { AuthForm } from "./AuthForm";
+import { forgetPendingEmail, PENDING_EMAIL_COOKIE, readPendingEmail } from "@/lib/auth/pending-email";
 
-afterEach(cleanup);
+// The address carried to the verify screen; its cookie is scoped to /auth.
+function pendingEmail() {
+  const back = window.location.pathname;
+  window.history.replaceState(null, "", "/auth/verify-email");
+  const raw = document.cookie.split("; ").find((c) => c.startsWith(`${PENDING_EMAIL_COOKIE}=`))?.split("=")[1];
+  window.history.replaceState(null, "", back);
+  return readPendingEmail(raw);
+}
+
+afterEach(() => {
+  cleanup();
+  const back = window.location.pathname;
+  window.history.replaceState(null, "", "/auth/verify-email");
+  forgetPendingEmail();
+  window.history.replaceState(null, "", back);
+});
 beforeEach(() => vi.clearAllMocks());
 
 describe("auth forms", () => {
-  it("submits email and password and exposes provider errors", async () => {
-    signIn.mockResolvedValue({ error: { message: "Invalid email or password" } });
+  it("tells a wrong password apart from an unreachable service", async () => {
+    // What the SDK really does: it throws, with a normalized code.
+    signIn.mockRejectedValueOnce(new AuthApiError("Invalid login credentials", 400, "invalid_credentials"))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
     render(<AuthForm mode="sign-in" next="/add/123" />);
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@example.test" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password123" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    await screen.findByText("Invalid email or password");
+    await screen.findByText("Wrong email or password.");
     expect(signIn).toHaveBeenCalledWith({ email: "alice@example.test", password: "password123" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByText("Could not reach the sign-in service. Please try again.");
+  });
+
+  it("still reads a failure the client resolves with instead of throwing", async () => {
+    signIn.mockResolvedValue({ error: { status: 401, statusText: "Unauthorized", code: "INVALID_EMAIL_OR_PASSWORD", message: "x" } });
+    render(<AuthForm mode="sign-in" next="/" />);
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@example.test" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByText("Wrong email or password.");
   });
 
   it("keeps email verification callbacks on the application origin", async () => {
-    signUp.mockResolvedValue({ error: { message: "Try another email" } });
+    signUp.mockResolvedValue({ error: { status: 400, statusText: "Bad Request", message: "Try another email" } });
     render(<AuthForm mode="sign-up" next="//evil.example" />);
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Alice" } });
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "alice@example.test" } });
@@ -57,6 +91,13 @@ describe("auth forms", () => {
     expect(screen.queryByRole("button", { name: "Resend code" })).toBeNull();
   });
 
+  it("pre-fills a known address without claiming a code was sent", () => {
+    render(<AuthForm mode="verify-email" next="/" initialEmail="alice@example.test" codeSent={false} />);
+    expect(screen.getByLabelText("Email")).toHaveProperty("value", "alice@example.test");
+    expect(screen.getByRole("button", { name: "Send verification email" })).toBeTruthy();
+    expect(screen.queryByText(/Enter the code we emailed/)).toBeNull();
+  });
+
   it("offers sign-out on the verify screen only when a session exists", () => {
     const { rerender } = render(<AuthForm mode="verify-email" next="/" />);
     expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
@@ -75,21 +116,25 @@ describe("auth forms", () => {
     const replace = vi.fn();
     vi.stubGlobal("location", { ...window.location, origin: window.location.origin, replace });
     try {
-      signIn.mockResolvedValue({ error: { code: "EMAIL_NOT_VERIFIED", message: "x" } });
+      signIn.mockRejectedValue(new AuthApiError("Email not confirmed", 403, "email_not_confirmed"));
       const { unmount } = render(<AuthForm mode="sign-in" next="/add/1" />);
       fireEvent.change(screen.getByLabelText("Email"), { target: { value: "a@b.test" } });
       fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password123" } });
       fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
       await waitFor(() => expect(replace).toHaveBeenCalledWith("/auth/verify-email?next=%2Fadd%2F1"));
+      // The verify screen gets the address without it going into the URL.
+      expect(pendingEmail()).toBe("a@b.test");
       unmount();
 
       signUp.mockResolvedValue({ data: { user: { emailVerified: false } } });
       render(<AuthForm mode="sign-up" next="/account" />);
       fireEvent.change(screen.getByLabelText("Name"), { target: { value: "A" } });
-      fireEvent.change(screen.getByLabelText("Email"), { target: { value: "a@b.test" } });
+      fireEvent.change(screen.getByLabelText("Email"), { target: { value: "new@b.test" } });
       fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password123" } });
       fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-      await waitFor(() => expect(replace).toHaveBeenCalledWith("/auth/verify-email?next=%2Faccount"));
+      // Sign-up has sent a code, which the verify screen is told; the address stays out of the URL.
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/auth/verify-email?next=%2Faccount&sent=1"));
+      expect(pendingEmail()).toBe("new@b.test");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -153,6 +198,7 @@ describe("auth forms", () => {
       fireEvent.click(screen.getByRole("button", { name: "Verify code" }));
       await waitFor(() => expect(replace).toHaveBeenCalledWith("/account"));
       expect(verifyEmailOtp).toHaveBeenCalledWith({ email: "alice@example.test", otp: "123456" });
+      expect(pendingEmail()).toBe("");
       expect(getSession).toHaveBeenCalledWith({ query: { disableCookieCache: true } });
       expect(sendVerificationEmail).not.toHaveBeenCalled();
     } finally {
@@ -161,11 +207,65 @@ describe("auth forms", () => {
   });
 
   it("shows a rejected code without leaving the screen", async () => {
-    verifyEmailOtp.mockResolvedValue({ error: { message: "Invalid OTP" } });
+    // The SDK has no code for OTP errors: it files them under the status and keeps the text.
+    verifyEmailOtp.mockRejectedValue(new AuthApiError("Invalid OTP", 400, "validation_failed"));
     render(<AuthForm mode="verify-email" next="/" initialEmail="alice@example.test" />);
     fireEvent.change(screen.getByLabelText("Verification code"), { target: { value: "000000" } });
     fireEvent.click(screen.getByRole("button", { name: "Verify code" }));
-    await screen.findByText("Invalid OTP");
+    await screen.findByText("That code is wrong. Check it or send a new one.");
     expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it("links sign-in to the reset screen, carrying the typed address", () => {
+    render(<AuthForm mode="sign-in" next="/add/1" />);
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "a@b.test" } });
+    const link = screen.getByRole("link", { name: "Forgot password?" });
+    expect(link.getAttribute("href")).toBe("/auth/forgot-password?next=%2Fadd%2F1");
+    fireEvent.click(link, { button: 1 }); // a middle click: jsdom does not navigate, the handler still runs
+    expect(pendingEmail()).toBe("a@b.test");
+  });
+
+  it("resets the password with an emailed code, then signs in", async () => {
+    forgetPassword.mockResolvedValue({ data: { success: true } });
+    resetPassword.mockRejectedValueOnce(new AuthApiError("OTP expired", 400, "validation_failed"))
+      .mockResolvedValueOnce({ data: { success: true } });
+    signIn.mockResolvedValue({ data: { user: { emailVerified: true } } });
+    const replace = vi.fn();
+    vi.stubGlobal("location", { ...window.location, origin: window.location.origin, replace });
+    try {
+      render(<AuthForm mode="forgot-password" next="/account" initialEmail="a@b.test" codeSent={false} />);
+      fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+      await screen.findByText(/a code is on its way/);
+      expect(forgetPassword).toHaveBeenCalledWith({ email: "a@b.test" });
+
+      fireEvent.change(screen.getByLabelText("Code from the email"), { target: { value: "111111" } });
+      fireEvent.change(screen.getByLabelText("New password"), { target: { value: "new-password-1" } });
+      fireEvent.click(screen.getByRole("button", { name: /Set password and sign in/ }));
+      await screen.findByText("That code has expired. Send a new one.");
+      expect(signIn).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: /Set password and sign in/ }));
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/account"));
+      expect(resetPassword).toHaveBeenLastCalledWith({ email: "a@b.test", otp: "111111", password: "new-password-1" });
+      expect(signIn).toHaveBeenCalledWith({ email: "a@b.test", password: "new-password-1" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("sends a reset whose sign-in fails to sign-in with a notice", async () => {
+    resetPassword.mockResolvedValue({ data: { success: true } });
+    signIn.mockRejectedValue(new TypeError("Failed to fetch"));
+    const replace = vi.fn();
+    vi.stubGlobal("location", { ...window.location, origin: window.location.origin, replace });
+    try {
+      render(<AuthForm mode="forgot-password" next="/" initialEmail="a@b.test" />);
+      fireEvent.change(screen.getByLabelText("Code from the email"), { target: { value: "111111" } });
+      fireEvent.change(screen.getByLabelText("New password"), { target: { value: "new-password-1" } });
+      fireEvent.click(screen.getByRole("button", { name: /Set password and sign in/ }));
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/auth/sign-in?next=%2F&password=reset"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

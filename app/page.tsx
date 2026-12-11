@@ -21,7 +21,7 @@ async function CollectionLoader() {
   const items = query.items.map(dbTitleToItem);
   return (
     <>
-    <AccountControls userId={userId} email={user?.email ?? ""} />
+    <AccountControls userId={userId} email={user?.email ?? ""} name={user?.name ?? ""} />
     <NhdbApp
       key={userId}
       userId={userId}

@@ -3,34 +3,56 @@
 import { useLayoutEffect, useState, type ComponentProps, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { ArrowRight, Eye, EyeOff, MailCheck } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, KeyRound, MailCheck } from "lucide-react";
 import { authClient } from "@/lib/auth/client";
-import { AUTH_TITLES, authPath, safeReturnPath, SIGN_IN_PATH, SIGN_UP_PATH, VERIFY_PATH } from "@/lib/auth/paths";
+import { authErrorMessage, isUnverified, readAuthFailure } from "@/lib/auth/errors";
+import {
+  AUTH_TITLES, authPath, PASSWORD_RESET_PARAM, RESET_PATH, safeReturnPath, SIGN_IN_PATH, SIGN_UP_PATH, VERIFY_PATH, VERIFY_SENT_PARAM,
+} from "@/lib/auth/paths";
+import { forgetPendingEmail, rememberPendingEmail } from "@/lib/auth/pending-email";
 import { SignOutButton } from "@/components/SignOutButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-export type AuthMode = "sign-in" | "sign-up" | "verify-email";
-type EntryMode = Exclude<AuthMode, "verify-email">;
+export type AuthMode = "sign-in" | "sign-up" | "verify-email" | "forgot-password";
+type EntryMode = "sign-in" | "sign-up";
 
 const COPY: Record<AuthMode, { title: string; lede: string }> = {
   "sign-in": { title: "Welcome back", lede: "Sign in to open your library." },
   "sign-up": { title: "Start your library", lede: "Titles, tags and reading history — private to your account." },
   "verify-email": { title: "Verify your email", lede: "" },
+  "forgot-password": { title: "Reset your password", lede: "We email you a code. Enter it with a new password, and you are signed in." },
 };
 
 /** Which request is in flight, so only the control that started it shows progress. */
-type Busy = null | "auth" | "send" | "verify" | "check";
+type Busy = null | "auth" | "send" | "verify" | "check" | "reset";
 
 // Solid 2px ring with an offset: the halo the primitives ship with composites
 // to ~2.6:1 on this background, and on an accent-filled control it vanishes.
 const FOCUS_RING = "outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent focus-visible:ring-offset-2 focus-visible:ring-offset-nh-bg";
 
-export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
+/**
+ * Rejects with the `{ error }` a call resolved with. The SDK throws most
+ * failures (see lib/auth/errors.ts) but may still resolve with one, so a single
+ * catch handles both.
+ */
+async function settle<T extends { error: unknown }>(call: Promise<T>): Promise<T> {
+  const result = await call;
+  if (result.error) throw result.error;
+  return result;
+}
+
+export function AuthForm({ mode, next, initialEmail = "", codeSent = true, signedIn = false }: {
   mode: AuthMode;
   next: string;
   initialEmail?: string;
+  /**
+   * Whether a code is known to be on its way to `initialEmail` (sign-up sends
+   * one). False after an unverified sign-in: the address is known, but the user
+   * may still have to ask for a code.
+   */
+  codeSent?: boolean;
   /** Whether a (still unverified) session exists — only then is signing out meaningful. */
   signedIn?: boolean;
 }) {
@@ -51,14 +73,18 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const verifying = mode === "verify-email";
+  const resetting = mode === "forgot-password";
+  // The two screens that work by an emailed code rather than a password.
+  const byCode = verifying || resetting;
   // With the address already known (a session, or straight after sign-up), the
   // code is usually in the inbox: lead with the code field and keep "send" as a
-  // resend. Without it, ask for the address first.
-  const [askEmail, setAskEmail] = useState(initialEmail === "");
+  // resend. Without it, or with no code sent yet, ask for the address first
+  // (pre-filled when it is known). A reset always starts by sending one.
+  const [askEmail, setAskEmail] = useState(initialEmail === "" || !codeSent || resetting);
   const pending = busy !== null;
   const destination = safeReturnPath(next);
-  const verifying = mode === "verify-email";
-  const current: AuthMode = verifying ? mode : entry;
+  const current: AuthMode = byCode ? mode : entry;
   const signingUp = current === "sign-up";
   const signInUrl = authPath(SIGN_IN_PATH, destination);
 
@@ -78,8 +104,8 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
   // served route's metadata title ("Sign in") over a switched form. A layout
   // effect runs in the same commit, before paint and before the announcer.
   useLayoutEffect(() => {
-    if (!verifying) document.title = AUTH_TITLES[entry];
-  }, [entry, verifying]);
+    if (!byCode) document.title = AUTH_TITLES[entry];
+  }, [entry, byCode]);
 
   function start(kind: Exclude<Busy, null>) {
     setBusy(kind);
@@ -91,27 +117,29 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
     event.preventDefault();
     if (pending) return;
     const fields = new FormData(event.currentTarget);
+    const credentials = { email: email.trim(), password: String(fields.get("password") ?? "") };
     start("auth");
     try {
       // Email links must return to this origin; `next` is validated separately.
       const callbackURL = new URL(destination, window.location.origin).href;
-      const credentials = { email: email.trim(), password: String(fields.get("password") ?? "") };
       const result = signingUp
-        ? await authClient.signUp.email({ ...credentials, name: String(fields.get("name") ?? "").trim(), callbackURL })
-        : await authClient.signIn.email(credentials);
-      if (result.error) {
-        if (result.error.code === "EMAIL_NOT_VERIFIED") {
-          window.location.replace(authPath(VERIFY_PATH, destination));
-          return;
-        }
-        setError(result.error.message ?? "Authentication failed. Try again.");
+        ? await settle(authClient.signUp.email({ ...credentials, name: String(fields.get("name") ?? "").trim(), callbackURL }))
+        : await settle(authClient.signIn.email(credentials));
+      if (signingUp && !result.data?.user.emailVerified) {
+        // Sign-up has just emailed a code to this address.
+        rememberPendingEmail(credentials.email);
+        window.location.replace(`${authPath(VERIFY_PATH, destination)}&${VERIFY_SENT_PARAM}=1`);
         return;
       }
-      window.location.replace(signingUp && !result.data?.user.emailVerified
-        ? authPath(VERIFY_PATH, destination)
-        : destination);
-    } catch {
-      setError("Could not reach the sign-in service. Please try again.");
+      window.location.replace(destination);
+    } catch (error) {
+      if (isUnverified(readAuthFailure(error))) {
+        // Right password, unverified address: the verify screen takes it from here.
+        rememberPendingEmail(credentials.email);
+        window.location.replace(authPath(VERIFY_PATH, destination));
+        return;
+      }
+      setError(authErrorMessage(error, signingUp ? "Could not create the account. Try again." : "Could not sign in. Try again."));
     } finally {
       setBusy(null);
     }
@@ -119,17 +147,22 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
 
   async function sendCode() {
     if (pending) return;
+    const address = email.trim();
     start("send");
     try {
-      const callbackURL = new URL(destination, window.location.origin).href;
-      const result = await authClient.sendVerificationEmail({ email: email.trim(), callbackURL });
-      if (result.error) {
-        setError(result.error.message ?? "Could not send verification email.");
-        return;
+      if (resetting) {
+        await settle(authClient.forgetPassword.emailOtp({ email: address }));
+      } else {
+        const callbackURL = new URL(destination, window.location.origin).href;
+        await settle(authClient.sendVerificationEmail({ email: address, callbackURL }));
       }
-      setMessage("If this address needs verification, an email is on its way. Check your inbox and spam folder.");
-    } catch {
-      setError("Could not reach the sign-in service. Please try again.");
+      rememberPendingEmail(address);
+      // Neither call says whether the address has an account, and neither should.
+      setMessage(resetting
+        ? "If an account uses this address, a code is on its way. Check your inbox and spam folder."
+        : "If this address needs verification, an email is on its way. Check your inbox and spam folder.");
+    } catch (error) {
+      setError(authErrorMessage(error, "Could not send the email. Try again."));
     } finally {
       setBusy(null);
     }
@@ -144,14 +177,9 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
     const otp = String(new FormData(event.currentTarget).get("code") ?? "").trim();
     start("verify");
     try {
-      const result = await authClient.emailOtp.verifyEmail({ email: email.trim(), otp });
-      if (result.error) {
-        setError(result.error.message ?? "That code did not work. Check it or send a new one.");
-        setBusy(null);
-        return;
-      }
-    } catch {
-      setError("Could not reach the sign-in service. Please try again.");
+      await settle(authClient.emailOtp.verifyEmail({ email: email.trim(), otp }));
+    } catch (error) {
+      setError(authErrorMessage(error, "That code did not work. Check it or send a new one."));
       setBusy(null);
       return;
     }
@@ -162,20 +190,50 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
     setBusy(kind);
     setError("");
     try {
-      const result = await authClient.getSession({ query: { disableCookieCache: true } });
-      if (result.error) {
-        setError("Could not check verification. Please try again.");
-      } else if (!result.data) {
+      const result = await settle(authClient.getSession({ query: { disableCookieCache: true } }));
+      if (!result.data) {
         window.location.replace(signInUrl);
       } else if (result.data.user.emailVerified) {
+        forgetPendingEmail();
         window.location.replace(destination);
       } else {
         setError("Your email is not verified yet. Enter the code or open the link from your verification email first.");
       }
-    } catch {
-      setError("Could not check verification. Please try again.");
+    } catch (error) {
+      setError(authErrorMessage(error, "Could not check verification. Please try again."));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function resetPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const fields = new FormData(event.currentTarget);
+    const otp = String(fields.get("code") ?? "").trim();
+    const password = String(fields.get("new-password") ?? "");
+    const address = email.trim();
+    if (address === "") {
+      setError("Enter your email in step 1 first.");
+      return;
+    }
+    start("reset");
+    try {
+      await settle(authClient.emailOtp.resetPassword({ email: address, otp, password }));
+    } catch (error) {
+      setError(authErrorMessage(error, "Could not change the password. Try again."));
+      setBusy(null);
+      return;
+    }
+    forgetPendingEmail();
+    // The code proved the address, and Better Auth marks it verified on a
+    // reset, so the new password signs straight in.
+    try {
+      await settle(authClient.signIn.email({ email: address, password }));
+      window.location.replace(destination);
+    } catch {
+      // The password did change; only the automatic sign-in failed.
+      window.location.replace(`${signInUrl}&${PASSWORD_RESET_PARAM}=reset`);
     }
   }
 
@@ -203,24 +261,53 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
     <TextField
       id="email" label="Email" name="email" type="email" autoComplete="email" required
       value={email} onChange={(event) => setEmail(event.target.value)} readOnly={pending}
-      placeholder="you@example.com" hideLabel={verifying}
+      placeholder="you@example.com" hideLabel={byCode}
+    />
+  );
+
+  const codeField = (
+    <TextField
+      id="code" label={resetting ? "Code from the email" : "Verification code"} name="code" inputMode="numeric" autoComplete="one-time-code"
+      required maxLength={12} readOnly={pending} placeholder="••••••" hideLabel={verifying && askEmail}
+      className="h-14 text-center indent-[0.5em] font-mono text-2xl tracking-[0.5em] md:text-2xl"
     />
   );
 
   const codeForm = (
     <form onSubmit={verifyCode} aria-busy={busy === "verify"} className="flex flex-col gap-3">
-      <TextField
-        id="code" label="Verification code" name="code" inputMode="numeric" autoComplete="one-time-code"
-        required maxLength={12} readOnly={pending} placeholder="••••••" hideLabel={askEmail}
-        className="h-14 text-center indent-[0.5em] font-mono text-2xl tracking-[0.5em] md:text-2xl"
-      />
+      {codeField}
       <PrimaryButton busy={busy === "verify"} disabled={pending}>Verify code</PrimaryButton>
     </form>
   );
 
+  const sendForm = (
+    <form onSubmit={(e) => { e.preventDefault(); void sendCode(); }} aria-busy={busy === "send"} className="flex flex-col gap-3">
+      {emailField}
+      <Button
+        type="submit" variant="outline" disabled={pending} focusableWhenDisabled
+        className={cn("h-10 rounded-lg border-nh-border-strong bg-transparent font-display text-[13px] font-semibold text-nh-text-1 hover:bg-nh-pill data-disabled:opacity-50", FOCUS_RING)}
+      >
+        {busy === "send" ? <><span className="nh-dot-pulse" /> Sending…</> : resetting ? "Email me a code" : "Send verification email"}
+      </Button>
+    </form>
+  );
+
+  const passwordToggle = (controls: string) => (
+    <button
+      type="button"
+      onClick={() => setShowPassword((v) => !v)}
+      aria-label="Show password"
+      aria-pressed={showPassword}
+      aria-controls={controls}
+      className="absolute inset-y-0 right-0 grid w-11 place-items-center rounded-r-lg text-nh-text-3 outline-hidden hover:text-nh-text-1 focus-visible:ring-2 focus-visible:ring-nh-accent focus-visible:ring-inset"
+    >
+      {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+    </button>
+  );
+
   return (
     <div className="flex flex-col gap-7">
-      {!verifying && <ModeSwitch mode={entry} destination={destination} onSwitch={switchEntry} />}
+      {!byCode && <ModeSwitch mode={entry} destination={destination} onSwitch={switchEntry} />}
 
       <header
         key={current}
@@ -229,9 +316,9 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
           switched && "motion-safe:animate-in motion-safe:fade-in-30 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-[cubic-bezier(0.32,0.72,0,1)]",
         )}
       >
-        {verifying && (
+        {byCode && (
           <span className="mb-2 hidden size-12 place-items-center rounded-2xl border border-nh-accent/25 bg-nh-accent-soft text-nh-accent lg:grid">
-            <MailCheck className="size-5" strokeWidth={2} />
+            {resetting ? <KeyRound className="size-5" strokeWidth={2} /> : <MailCheck className="size-5" strokeWidth={2} />}
           </span>
         )}
         <h1 className="font-display text-[30px] leading-[1.1] font-bold tracking-[-0.03em] text-nh-text-1">
@@ -239,16 +326,16 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
         </h1>
         {/* Two lines reserved on the sign-in/sign-up pair, so the longer lede
             does not shove the form down in the frame the switch happens. */}
-        <p className={cn("text-[15px] leading-relaxed text-pretty text-nh-text-2", !verifying && "min-h-[2lh]")}>
+        <p className={cn("text-[15px] leading-relaxed text-pretty text-nh-text-2", !byCode && "min-h-[2lh]")}>
           {!verifying ? COPY[current].lede : askEmail ? (
             "Enter your address to get a code, then type it below — or open the link in that email."
           ) : (
-            <>Enter the code we emailed to <span className="font-mono text-[14px] break-all text-nh-text-1">{email}</span>. Codes expire after 15 minutes.</>
+            <>Enter the code we emailed to <span className="font-mono text-[14px] break-all text-nh-text-1">{email}</span>. Codes expire after a few minutes.</>
           )}
         </p>
       </header>
 
-      {!verifying && (
+      {!byCode && (
         <form onSubmit={submit} aria-busy={pending} className="flex flex-col gap-4">
           <Reveal open={signingUp}>
             <TextField id="name" label="Name" name="name" autoComplete="name" required={signingUp} maxLength={100} readOnly={pending} placeholder="what should we call you" />
@@ -261,19 +348,22 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
             hint="At least 8 characters."
             hintOpen={signingUp}
             className="pr-11"
-            trailing={
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label="Show password"
-                aria-pressed={showPassword}
-                aria-controls="password"
-                className="absolute inset-y-0 right-0 grid w-11 place-items-center rounded-r-lg text-nh-text-3 outline-hidden hover:text-nh-text-1 focus-visible:ring-2 focus-visible:ring-nh-accent focus-visible:ring-inset"
-              >
-                {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-              </button>
-            }
+            trailing={passwordToggle("password")}
           />
+          <Reveal open={!signingUp} collapse="-mt-4">
+            <div className="flex justify-end">
+              <Link
+                href={authPath(RESET_PATH, destination)}
+                prefetch={false}
+                // The reset screen reads the address from the same short-lived
+                // cookie the verify screen uses, so it need not be typed again.
+                onClick={() => { if (email.trim()) rememberPendingEmail(email.trim()); }}
+                className={cn("-my-1 rounded-md px-1 py-1 text-sm text-nh-text-2 underline-offset-4 hover:text-nh-text-1 hover:underline pointer-coarse:py-2", FOCUS_RING)}
+              >
+                Forgot password?
+              </Link>
+            </div>
+          </Reveal>
           {feedback}
           <PrimaryButton busy={busy === "auth"} disabled={pending}>{signingUp ? "Create account" : "Sign in"}</PrimaryButton>
         </form>
@@ -281,20 +371,8 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
 
       {verifying && askEmail && (
         <ol className="flex flex-col gap-6">
-          <Step n={1} title="Get a code">
-            <form onSubmit={(e) => { e.preventDefault(); void sendCode(); }} aria-busy={busy === "send"} className="flex flex-col gap-3">
-              {emailField}
-              <Button
-                type="submit" variant="outline" disabled={pending} focusableWhenDisabled
-                className={cn("h-10 rounded-lg border-nh-border-strong bg-transparent font-display text-[13px] font-semibold text-nh-text-1 hover:bg-nh-pill data-disabled:opacity-50", FOCUS_RING)}
-              >
-                {busy === "send" ? <><span className="nh-dot-pulse" /> Sending…</> : "Send verification email"}
-              </Button>
-            </form>
-          </Step>
-          <Step n={2} title="Enter it here" last>
-            {codeForm}
-          </Step>
+          <Step n={1} title="Get a code">{sendForm}</Step>
+          <Step n={2} title="Enter it here" last>{codeForm}</Step>
         </ol>
       )}
 
@@ -307,23 +385,44 @@ export function AuthForm({ mode, next, initialEmail = "", signedIn = false }: {
               {busy === "send" ? "Sending…" : "Resend code"}
             </InlineAction>
             <span aria-hidden className="text-nh-text-3">·</span>
-            <InlineAction onClick={() => { setAskEmail(true); setMessage(""); setError(""); }} disabled={pending}>
+            <InlineAction onClick={() => { forgetPendingEmail(); setAskEmail(true); setMessage(""); setError(""); }} disabled={pending}>
               Use another email
             </InlineAction>
           </p>
         </div>
       )}
 
-      {verifying && (
+      {resetting && (
+        <ol className="flex flex-col gap-6">
+          <Step n={1} title="Get a code">{sendForm}</Step>
+          <Step n={2} title="Choose a new password" last>
+            <form onSubmit={resetPassword} aria-busy={busy === "reset"} className="flex flex-col gap-3">
+              {codeField}
+              <TextField
+                id="new-password" label="New password" name="new-password" type={showPassword ? "text" : "password"}
+                autoComplete="new-password" required minLength={8} maxLength={128} readOnly={pending}
+                hint="At least 8 characters." className="pr-11" trailing={passwordToggle("new-password")}
+              />
+              <PrimaryButton busy={busy === "reset"} disabled={pending}>Set password and sign in</PrimaryButton>
+            </form>
+          </Step>
+        </ol>
+      )}
+
+      {byCode && (
         <>
           {feedback}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-nh-border pt-4">
-            <div className="flex flex-wrap items-center gap-x-1">
-              <span className="text-sm text-nh-text-3">Opened the link instead?</span>
-              <InlineAction onClick={() => checkVerification()} disabled={pending}>
-                {busy === "check" ? "Checking…" : "Continue after verification"}
-              </InlineAction>
-            </div>
+            {verifying ? (
+              <div className="flex flex-wrap items-center gap-x-1">
+                <span className="text-sm text-nh-text-3">Opened the link instead?</span>
+                <InlineAction onClick={() => checkVerification()} disabled={pending}>
+                  {busy === "check" ? "Checking…" : "Continue after verification"}
+                </InlineAction>
+              </div>
+            ) : (
+              <span className="text-sm text-nh-text-3">Remembered it?</span>
+            )}
             {signedIn ? (
               <SignOutButton />
             ) : (

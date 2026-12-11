@@ -1,8 +1,10 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/session";
-import { AUTH_TITLES, authPath, safeReturnPath, VERIFY_PATH } from "@/lib/auth/paths";
+import { AUTH_TITLES, authPath, PASSWORD_RESET_PARAM, safeReturnPath, VERIFY_PATH, VERIFY_SENT_PARAM } from "@/lib/auth/paths";
+import { PENDING_EMAIL_COOKIE, readPendingEmail } from "@/lib/auth/pending-email";
 import { AuthForm, type AuthMode } from "../AuthForm";
 import { AuthShell } from "../AuthShell";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -19,11 +21,16 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
 
 async function AuthScreen({ params, searchParams }: Props) {
   const [{ path }, query] = await Promise.all([params, searchParams]);
-  if (!["sign-in", "sign-up", "verify-email"].includes(path)) notFound();
+  if (!["sign-in", "sign-up", "verify-email", "forgot-password"].includes(path)) notFound();
   const next = safeReturnPath(query.next);
   const user = await getSessionUser();
   if (user?.emailVerified) redirect(next);
   if (user && path !== "verify-email") redirect(authPath(VERIFY_PATH, next));
+  // Without a session (Neon Auth opens none before verification) the address
+  // comes from the cookie the form set at sign-up, sign-in or "forgot password".
+  const pending = !user && (path === "verify-email" || path === "forgot-password")
+    ? readPendingEmail((await cookies()).get(PENDING_EMAIL_COOKIE)?.value)
+    : "";
   return <>
     {path === "sign-in" && ["deleted", "data-deleted"].includes(String(query.account)) && (
       <Alert className="mb-6"><AlertDescription>
@@ -32,7 +39,13 @@ async function AuthScreen({ params, searchParams }: Props) {
           : "Your collection data has been deleted and you are signed out on this device. Your login remains; contact the operator to delete it."}
       </AlertDescription></Alert>
     )}
-    <AuthForm mode={path as AuthMode} next={next} initialEmail={user?.email ?? ""} signedIn={user !== null} />
+    {path === "sign-in" && query[PASSWORD_RESET_PARAM] === "reset" && (
+      <Alert className="mb-6"><AlertDescription>Your password has been changed. Sign in with the new one.</AlertDescription></Alert>
+    )}
+    <AuthForm
+      mode={path as AuthMode} next={next} initialEmail={user?.email ?? pending} signedIn={user !== null}
+      codeSent={user !== null || query[VERIFY_SENT_PARAM] === "1"}
+    />
   </>;
 }
 
