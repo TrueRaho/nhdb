@@ -17,6 +17,9 @@ const LISTS = [
 export function describeRefresh(before: Item, after: Item): string {
   const parts: string[] = [];
   if (after.titleName !== before.titleName) parts.push("new title");
+  else if ((after.fullTitle ?? "") !== (before.fullTitle ?? "") && after.fullTitle) {
+    parts.push(before.fullTitle ? "new full title" : "full title found");
+  }
   for (const [key, one, many] of LISTS) {
     const was = new Set(before[key]);
     const now = new Set(after[key]);

@@ -103,6 +103,28 @@ describe("DetailModal as a phone sheet", () => {
   });
 });
 
+describe("DetailModal full title", () => {
+  const fullTitle = "[quill hoza] a synthetic title (COMIC ExE 53) [English]";
+
+  it("prints what the whole title adds under the name, without repeating it", () => {
+    open({ item: { ...ITEM, fullTitle } });
+    expect(screen.getByText("[quill hoza] … (COMIC ExE 53) [English]")).toBeTruthy();
+  });
+
+  it("prints the site's whole title under a custom name, and the name once", () => {
+    open({ item: { ...ITEM, fullTitle, alterName: "my name" } });
+    expect(screen.getByRole("heading", { name: "my name" })).toBeTruthy();
+    expect(screen.getByText(fullTitle)).toBeTruthy();
+    // The heading carries the name; the button no longer repeats it.
+    expect(screen.getByRole("button", { name: /edit custom name/ }).textContent).not.toContain("my name");
+  });
+
+  it("prints the site's name under a custom name when there is no full title", () => {
+    open({ item: { ...ITEM, alterName: "my name" } });
+    expect(screen.getByText("a synthetic title")).toBeTruthy();
+  });
+});
+
 describe("DetailModal original works", () => {
   it("shows the original parody as a property of the work, not as a parody", () => {
     const h = open({ item: { ...ITEM, parodies: ["original", "some show"] } });
@@ -166,11 +188,13 @@ describe("DetailModal status line", () => {
 
   it("reports a similar title that could not be opened", async () => {
     vi.mocked(getSimilarAction).mockResolvedValueOnce([
-      { hashtag: 77, titleName: "a neighbour", alterName: "", imageLink: "", url: "https://some-gallery.net/g/77/", shared: 2 },
+      { hashtag: 77, titleName: "a neighbour", alterName: "", imageLink: "", url: "https://some-gallery.net/g/77/", shared: 2, sharedTags: ["fox girl", "onsen"] },
     ] as Awaited<ReturnType<typeof getSimilarAction>>);
     vi.mocked(getTitleAction).mockRejectedValueOnce(new Error("socket closed"));
     const h = open();
     const neighbour = await screen.findByRole("button", { name: /a neighbour/ });
+    // Why it is similar: the rarest of the tags the two share.
+    expect(neighbour.textContent).toContain("fox girl · onsen");
     await act(async () => {
       fireEvent.click(neighbour);
     });

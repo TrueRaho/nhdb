@@ -93,7 +93,7 @@ function stubScrape(...responses: ({ ok: true } | { ok: false; status: number; e
 const nh = (id: number): TitleRef => ({ source: "nhentai", id: String(id), url: nhUrl(id) });
 const HITOMI: TitleRef = { source: "hitomi", id: "1234567", url: "https://hitomi.la/galleries/1234567.html" };
 
-const nameField = () => screen.getByLabelText(/alternative name/i) as HTMLInputElement;
+const nameField = () => screen.getByLabelText(/custom name/i) as HTMLInputElement;
 const button = () => screen.getAllByRole("button").at(-1) as HTMLButtonElement;
 
 beforeEach(() => vi.useRealTimers());
@@ -101,6 +101,17 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+describe("QuickAdd — full title", () => {
+  it("shows what the printed title adds to the name, where the name is chosen", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ scraped: { ...scraped(177013), full_title: "(C99) [Quill Hoza] PenXjbs (COMIC ExE 53) [English]" }, via: "impit" }),
+    }) as unknown as Response));
+    render(<QuickAdd titleRef={nh(177013)} />);
+    await waitFor(() => expect(screen.getByText("(C99) [Quill Hoza] … (COMIC ExE 53) [English]")).toBeTruthy());
+  });
 });
 
 describe("QuickAdd — title already in the collection", () => {

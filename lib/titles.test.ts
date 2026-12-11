@@ -47,6 +47,7 @@ import {
   getStats, getTagAffinity, getTitle, getTitlesByHashtags, getTitlesByRefs, getUnnamedHashtags, markRead,
   queryTitles, updateAlterName, upsertScrapedTitle, type QueryParams,
 } from "./titles";
+import { STRUCTURAL_TAGS } from "./tagstats";
 import type { ScrapeResult } from "./scrape-payload";
 import { COMMIT_LIMIT, READ_DEDUPE_MINUTES, READ_LIMIT, UsageLimitError } from "./usage-limits";
 
@@ -282,6 +283,15 @@ describe("search by words", () => {
   it("reads the index scoped to the owner", async () => {
     await whereFor({ search: "story" });
     expect(searchQueries().at(-1)![0].values).toContain(USER);
+  });
+
+  it("indexes the whole printed title, so a magazine issue finds its titles", async () => {
+    await whereFor({ search: "story" });
+    expect(searchQueries().at(-1)![0].strings.join("")).toMatch(/concat_ws\(' ', t\.title_name, t\.full_title,/);
+    queryRaw.mockImplementation(async (q) => q.strings.join("").includes("search_text")
+      ? [...SEARCH_ROWS.slice(0, 3), { hashtag: 4, search_text: "Fourth Tale (COMIC ExE 53) [English] nhentai solo artist x" }]
+      : []);
+    expect(await whereFor({ search: "comic exe" })).toEqual({ AND: [{ OR: [{ hashtag: { in: [4] } }] }] });
   });
 
   it("searches a number as an id and as a word, and a link only as a link", async () => {
@@ -522,6 +532,7 @@ describe("collection ownership", () => {
       "image_link = COALESCE(NULLIF(EXCLUDED.image_link, ''), titles.image_link)",
       "pages = COALESCE(NULLIF(EXCLUDED.pages, 0), titles.pages)",
       "uploaded_at = COALESCE(EXCLUDED.uploaded_at, titles.uploaded_at)",
+      "full_title = COALESCE(NULLIF(EXCLUDED.full_title, ''), titles.full_title)",
     ]) expect(title.strings.join("?")).toContain(kept);
     // Each kind is pointed at exactly its ids: the gone links deleted, the new
     // ones inserted, an unchanged one left alone (run for real in prisma/migration.test.ts).
@@ -557,7 +568,7 @@ describe("collection ownership", () => {
     expect(sql).toMatch(/COALESCE\(\s*\(SELECT hashtag FROM titles WHERE user_id = \? AND source = \? AND source_id = \?\),\s*nextval\('titles_foreign_hashtag_seq'\)\)/);
     expect(title.values).toEqual([
       USER, USER, "3hentai.net", "612345", "3hentai.net", "612345", "https://3hentai.net/d/612345",
-      scrape.title_name, "https://s5.3hentai.net/d612345/cover.jpg", 20, null,
+      scrape.title_name, "", "https://s5.3hentai.net/d612345/cover.jpg", 20, null,
       USER, "3hentai.net", "612345", USER, 5000,
     ]);
     expect(relinkStatements("titlestotags")[1].values).toEqual([USER, 1_000_000_005, 7]);
@@ -583,7 +594,7 @@ describe("collection ownership", () => {
     });
     expect(titleStatement().values).toEqual([
       USER, USER, "hitomi", "1234567", "hitomi", "1234567", "https://hitomi.la/galleries/1234567.html",
-      scrape.title_name, "", 20, null,
+      scrape.title_name, "", "", 20, null,
       USER, "hitomi", "1234567", USER, 5000,
     ]);
   });
@@ -668,7 +679,7 @@ describe("collection ownership", () => {
   it("hands similar titles their page", async () => {
     const sim = (over: Record<string, unknown>) => ({
       hashtag: 1, title_name: "t", alter_name: null, image_link: "", source: "nhentai", source_id: "1", url: null,
-      pages: 10, shared: BigInt(3), ...over,
+      pages: 10, shared: BigInt(3), shared_tags: ["fox girl", "onsen"], ...over,
     });
     queryRaw.mockResolvedValueOnce([
       sim({ hashtag: 177013, source_id: "177013" }),
@@ -678,16 +689,31 @@ describe("collection ownership", () => {
     expect(items.map((i) => i.url)).toEqual(["https://nhentai.net/g/177013/", "https://3hentai.net/d/612345"]);
     expect(items[0]).toEqual({
       hashtag: 177013, titleName: "t", alterName: "", imageLink: "", url: "https://nhentai.net/g/177013/", pages: 10, shared: 3,
+      sharedTags: ["fox girl", "onsen"],
     });
     expect(queryRaw.mock.calls[0][0].strings.join("?")).toMatch(/SELECT [^;]*\bt\.url\b/);
+  });
+
+  it("weighs shared tags by rarity, skips structural ones and names the rarest", async () => {
+    queryRaw.mockResolvedValue([]);
+    await getSimilar(USER, 42);
+    const sql = queryRaw.mock.calls[0][0].strings.join("?").replace(/\s+/g, " ");
+    expect(sql).toContain("FROM titles WHERE user_id = ?) size");
+    expect(sql).toContain("g.tag_name NOT IN (?");
+    // A tag on k of N titles weighs ln(N/k); together the shared ones must weigh
+    // as much as one tag only these two titles carry, ln(N/2).
+    expect(sql).toContain("HAVING COUNT(*) >= 2 AND SUM(LN(size.n / GREATEST(g.title_count, 1))) >= LN(GREATEST(size.n / 2, 1))");
+    expect(sql).toContain("ORDER BY SUM(LN(size.n / GREATEST(g.title_count, 1))) DESC");
+    expect(sql).toContain("(array_agg(g.tag_name ORDER BY g.title_count, g.tag_name))[1:3] AS shared_tags");
   });
 
   it("cannot join similar titles across users sharing a hashtag", async () => {
     queryRaw.mockResolvedValue([]);
     await getSimilar(USER, 42);
     const q = queryRaw.mock.calls[0][0];
-    expect(q.values).toEqual([USER, 42, 8]);
+    expect(q.values).toEqual([USER, USER, 42, ...STRUCTURAL_TAGS, 8]);
     expect(q.strings.join("?")).toContain("a.user_id = b.user_id");
+    expect(q.strings.join("?")).toContain("g.user_id = a.user_id");
     expect(q.strings.join("?")).toContain("t.user_id = b.user_id");
     expect(q.strings.join("?")).toContain("WHERE a.user_id = ?");
     expect(cacheTag).toHaveBeenCalledWith("similar:alice:42");

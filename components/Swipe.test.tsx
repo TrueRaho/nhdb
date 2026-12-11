@@ -169,6 +169,14 @@ describe("SwipeDeck", () => {
     expect(updateAlterNameAction).not.toHaveBeenCalled();
   });
 
+  it("shows what the printed title adds to the name, to help name it", async () => {
+    vi.mocked(getSwipeDeckAction).mockResolvedValue([1]);
+    vi.mocked(getSwipeCardsAction).mockResolvedValue([{ ...item(1), fullTitle: "(C99) [Quill Hoza] title 1 (COMIC ExE 53) [English]" }]);
+    render(<SwipeDeck userId={USER} />);
+    const top = await onTop(1);
+    expect(top.textContent).toContain("(C99) [Quill Hoza] … (COMIC ExE 53) [English]");
+  });
+
   it("loads covers through the proxy with the title's origin as Referer, on the card and in the list", async () => {
     const cover = "https://cdn.somesite-img.net/42/cover.jpg";
     const proxied = `/api/cover?src=${encodeURIComponent(cover)}&ref=${encodeURIComponent("https://www.somesite.org")}`;

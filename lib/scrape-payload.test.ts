@@ -316,6 +316,16 @@ describe("parseScrapePayload", () => {
     expect(parseScrapePayload(payload({ uploaded_at: "2016-10-18T12:28:49+00:00" })).uploaded_at).toBe("2016-10-18");
   });
 
+  it("keeps a full title only when there is one, cleaned and bounded", () => {
+    expect(parseScrapePayload(payload({ full_title: "  [Pen]  Title\n(COMIC ExE 53) " })).full_title)
+      .toBe("[Pen] Title (COMIC ExE 53)");
+    // An older host sends none; its answer keeps the shape it had.
+    expect("full_title" in parseScrapePayload(payload({}))).toBe(false);
+    expect("full_title" in parseScrapePayload(payload({ full_title: "  " }))).toBe(false);
+    rejects({ full_title: 5 }, /full_title/);
+    rejects({ full_title: "x".repeat(1025) }, /full_title/);
+  });
+
   it("normalizes names into one vocabulary and dedupes them", () => {
     const r = parseScrapePayload(payload({
       title_name: "  Two\n  lines\u0007 ",

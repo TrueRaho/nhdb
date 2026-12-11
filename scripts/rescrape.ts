@@ -5,6 +5,9 @@
 // Usage:
 //   pnpm rescrape               # only titles with zero tags (likely broken scrapes)
 //   pnpm rescrape --all         # every title (refreshes counts, pages, links)
+//   pnpm rescrape --full-title  # titles with no full printed title yet (saved
+//                               # before migration 9e; a title whose site prints
+//                               # only its name stays empty and is picked again)
 //   pnpm rescrape --list        # print targets without scraping
 //   pnpm rescrape --limit=20    # cap the number of titles processed
 //
@@ -42,6 +45,7 @@ const duration = (ms: number) => ms >= 60_000 ? `${Math.ceil(ms / 60_000)} min` 
 
 const args = process.argv.slice(2);
 const all = args.includes("--all");
+const fullTitle = args.includes("--full-title");
 const listOnly = args.includes("--list");
 const limitArg = args.find((a) => a.startsWith("--limit="));
 // A malformed --limit= parses to NaN, and rows.slice(0, NaN) would silently
@@ -69,6 +73,8 @@ async function main() {
   const sql = neon(process.env.DATABASE_URL!);
   const rows = (all
     ? await sql`SELECT hashtag, source, source_id, url, title_name FROM titles WHERE user_id = ${userId} ORDER BY hashtag`
+    : fullTitle
+    ? await sql`SELECT hashtag, source, source_id, url, title_name FROM titles WHERE user_id = ${userId} AND full_title = '' ORDER BY hashtag`
     : await sql`
         SELECT hashtag, source, source_id, url, title_name FROM titles t
         WHERE t.user_id = ${userId}
@@ -81,16 +87,19 @@ async function main() {
   const ref = (r: (typeof rows)[number]) => r.url ?? `${r.source}:${r.source_id}`;
 
   const targets = rows.slice(0, limit);
-  console.log(`${rows.length} titles ${all ? "total" : "without tags"}, processing ${targets.length}`);
+  console.log(`${rows.length} titles ${all ? "total" : fullTitle ? "without a full title" : "without tags"}, processing ${targets.length}`);
   if (listOnly) {
     for (const r of targets) console.log(`${ref(r)}  ${r.title_name}`);
     return;
   }
 
-  let ok = 0, fail = 0;
+  // --full-title: titles whose site prints nothing beyond the name stay without
+  // one, and come up again on the next run. Counted apart, so "updated" means it.
+  let ok = 0, fail = 0, nameOnly = 0;
   for (const [i, r] of targets.entries()) {
     const label = `[${i + 1}/${targets.length}] ${ref(r)}`;
     try {
+      let answer: { scraped?: { full_title?: string } } = {};
       for (let waits = 0; ; waits++) {
         const res = await fetch(`${APP_URL}/api/scrape`, {
           method: "POST",
@@ -99,7 +108,10 @@ async function main() {
           body: JSON.stringify({ input: ref(r), persist: true }),
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
-        if (res.ok) break;
+        if (res.ok) {
+          answer = await res.json().catch(() => ({}));
+          break;
+        }
         const err = await res.json().catch(() => ({}));
         if (res.status === 429 && waits < MAX_WAITS_PER_TITLE) {
           const ms = retryAfterMs(res.headers.get("retry-after"));
@@ -109,15 +121,22 @@ async function main() {
         }
         throw new Error(`HTTP ${res.status} ${err.error ?? ""}`.trim());
       }
-      ok++;
-      console.log(`✓ ${label}  ${r.title_name}`);
+      if (fullTitle && !answer.scraped?.full_title) {
+        nameOnly++;
+        console.log(`· ${label}  ${r.title_name}  (the site prints no more than the name)`);
+      } else {
+        ok++;
+        console.log(`✓ ${label}  ${r.title_name}`);
+      }
     } catch (e) {
       fail++;
       console.error(`✗ ${label}: ${e instanceof Error ? e.message : e}`);
     }
     if (i < targets.length - 1) await sleep(DELAY_MS);
   }
-  console.log(`done: ${ok} updated, ${fail} failed`);
+  console.log(fullTitle
+    ? `done: ${ok} got a full title, ${nameOnly} print only their name (listed again next time), ${fail} failed`
+    : `done: ${ok} updated, ${fail} failed`);
   if (fail) process.exitCode = 1;
 }
 

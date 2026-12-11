@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { coverSeed, itemLabel, itemUrl, type Item } from "../lib/data";
 import { readTimes } from "../lib/utils";
+import { fullTitleExtras } from "../lib/full-title";
 import { paletteFor } from "../lib/cover-art";
 import { coverSrc, siteName } from "../lib/sources";
 import { deleteTitlesAction, getSwipeCardsAction, getSwipeDeckAction, updateAlterNameAction } from "../app/actions";
@@ -478,6 +479,7 @@ function SwipeCard({ ref, item, canKeep, canPostpone, onSwipe, onBlocked, onRefu
   const el = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; x: number; y: number; t: number; dx: number; dy: number } | null>(null);
   const busy = useRef(false);
+  const extras = fullTitleExtras(item.fullTitle, item.titleName);
 
   const place = useCallback((dx: number, dy: number, animate: boolean) => {
     const node = el.current;
@@ -568,12 +570,18 @@ function SwipeCard({ ref, item, canKeep, canPostpone, onSwipe, onBlocked, onRefu
         className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-1 p-4 pt-20"
         style={{ background: "linear-gradient(to top, rgba(0,0,0,0.9), rgba(0,0,0,0.55) 55%, transparent)" }}
       >
-        <div className="font-mono text-[10px] tracking-wider text-white/70">
+        {/* On its own backing: the top of the shade is thin, and a cover's own
+            lettering showed through this line. */}
+        <div className="self-start rounded-sm bg-black/60 px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-white/85">
           {itemLabel(item)} · {item.pages}p{item.readCount > 0 ? ` · ${readTimes(item.readCount)}` : ""}
         </div>
         <div className="line-clamp-3 font-display text-[19px] font-bold leading-tight text-white" style={{ letterSpacing: "-0.01em" }}>
           {item.titleName}
         </div>
+        {extras && (
+          // Circle, event, magazine issue, language: what a name is made from.
+          <div className="line-clamp-3 break-words font-mono text-[10px] leading-snug text-white/75">{extras}</div>
+        )}
         {item.artists.length > 0 && (
           <div className="truncate font-mono text-[11px] lowercase text-nh-accent">{item.artists.join(" · ")}</div>
         )}

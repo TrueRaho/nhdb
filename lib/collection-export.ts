@@ -9,7 +9,7 @@ export const READ_LOG_EXPORT_BATCH = 1000;
 // Explicit allow-list: never query endpoints, credentials, sessions or budgets.
 const TITLE_FIELDS = {
   hashtag: true, source: true, sourceId: true, url: true,
-  titleName: true, alterName: true, imageLink: true, pages: true,
+  titleName: true, fullTitle: true, alterName: true, imageLink: true, pages: true,
   uploadedAt: true, createdAt: true, readCount: true, lastReadAt: true,
   artists: { select: { artist: { select: { artistName: true, artistLink: true, totalWorks: true } } } },
   groups: { select: { group: { select: { groupName: true, groupLink: true, totalWorks: true } } } },

@@ -14,6 +14,7 @@ import { consumeUsageBudget, userWriteLockSql } from "./usage-budget";
 import { COMMIT_LIMIT, READ_LIMIT, TITLE_LIMIT, UsageLimitError } from "./usage-limits";
 import { markReadSql } from "./read-log";
 import { buildSearchIndex, searchTitles, type SearchIndex } from "./search";
+import { STRUCTURAL_TAGS } from "./tagstats";
 
 // Session identity is resolved by callers outside cached scopes. Fail closed if
 // a missing identity reaches this boundary: Prisma omits undefined filters.
@@ -469,7 +470,7 @@ export async function getSearchIndex(userId: string): Promise<SearchIndex> {
     SELECT string_agg(e.${column}, ' ') FROM ${join} x JOIN ${table} e USING (user_id, ${id})
     WHERE x.user_id = t.user_id AND x.hashtag = t.hashtag)`);
   const rows = await prisma.$queryRaw<{ hashtag: number; search_text: string | null }[]>(Prisma.sql`
-    SELECT t.hashtag, concat_ws(' ', t.title_name, t.alter_name, t.source,
+    SELECT t.hashtag, concat_ws(' ', t.title_name, t.full_title, t.alter_name, t.source,
       ${names("titlestoartists", "artists", "id_artist", "artist_name")},
       ${names("titlestogroups", "groups", "id_group", "group_name")},
       ${names("titlestoparodies", "parodies", "id_parodie", "parodie_name")},
@@ -926,32 +927,55 @@ export type SimilarItem = {
   url: string;
   pages: number;
   shared: number;
+  /** The rarest of the shared tags (up to SIMILAR_NAMED), rarest first: why the two are alike. */
+  sharedTags: string[];
 };
 
+/** How many of the shared tags a similar title names. */
+export const SIMILAR_NAMED = 3;
+
+/**
+ * Titles that share the most *telling* tags with this one.
+ *
+ * A shared tag weighs ln(N / k) — N titles in the collection, k of them carrying
+ * it — so a tag nearly every title has ("sole female") weighs almost nothing,
+ * and structural tags (STRUCTURAL_TAGS: censorship, colour, "tankoubon") are
+ * not counted at all. A title is similar only when what it shares weighs at
+ * least ln(N / 2), as much as one tag carried by these two titles alone.
+ * Counting shared tags instead listed every title as "similar" to a title
+ * tagged only "sole female, sole male", by those two.
+ */
 export async function getSimilar(userId: string, hashtag: number, limit = 8): Promise<SimilarItem[]> {
   "use cache";
   assertUserId(userId);
   // Writes invalidate all similarity lists for this user, including neighbours
-  // whose overlap changes when this title changes.
+  // whose overlap changes when this title changes — and every weight moves
+  // with the collection's size and the tags' counts.
   cacheTag(similarTag(userId, hashtag));
   cacheTag(similarAnyTag(userId));
   cacheLife("max");
 
   const take = Math.min(Math.max(Math.floor(limit) || 1, 1), 50);
+  const weight = Prisma.sql`LN(size.n / GREATEST(g.title_count, 1))`;
 
   const rows = await prisma.$queryRaw<{
     hashtag: number; title_name: string; alter_name: string | null;
     image_link: string; source: string; source_id: string; url: string | null; pages: number; shared: bigint;
+    shared_tags: string[] | null;
   }[]>(Prisma.sql`
     SELECT t.hashtag, t.title_name, t.alter_name, t.image_link, t.source, t.source_id, t.url, t.pages,
-           COUNT(*)::bigint AS shared
+           COUNT(*)::bigint AS shared,
+           (array_agg(g.tag_name ORDER BY g.title_count, g.tag_name))[1:${Prisma.raw(String(SIMILAR_NAMED))}] AS shared_tags
     FROM titlestotags a
     JOIN titlestotags b ON a.user_id = b.user_id AND a.id_tag = b.id_tag AND a.hashtag <> b.hashtag
+    JOIN tags g ON g.user_id = a.user_id AND g.id_tag = a.id_tag
     JOIN titles t ON t.user_id = b.user_id AND t.hashtag = b.hashtag
+    CROSS JOIN (SELECT COUNT(*)::float8 AS n FROM titles WHERE user_id = ${userId}) size
     WHERE a.user_id = ${userId} AND a.hashtag = ${hashtag}
-    GROUP BY t.hashtag, t.title_name, t.alter_name, t.image_link, t.source, t.source_id, t.url, t.pages
-    HAVING COUNT(*) >= 2
-    ORDER BY shared DESC
+      AND g.tag_name NOT IN (${Prisma.join([...STRUCTURAL_TAGS])})
+    GROUP BY t.hashtag, t.title_name, t.alter_name, t.image_link, t.source, t.source_id, t.url, t.pages, size.n
+    HAVING COUNT(*) >= 2 AND SUM(${weight}) >= LN(GREATEST(size.n / 2, 1))
+    ORDER BY SUM(${weight}) DESC, COUNT(*) DESC, t.hashtag DESC
     LIMIT ${take}
   `);
 
@@ -963,6 +987,7 @@ export async function getSimilar(userId: string, hashtag: number, limit = 8): Pr
     url: titleUrl(r.source, r.source_id, r.url),
     pages: r.pages,
     shared: Number(r.shared),
+    sharedTags: r.shared_tags ?? [],
   }));
 }
 

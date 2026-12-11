@@ -172,7 +172,8 @@ adding titles; production returns a setup error until a host is available. The
 
 For `pnpm rescrape`, set `NHDB_SESSION_COOKIE` to the Cookie header from a
 signed-in browser request. The command resolves the verified account from that
-session and only reads/re-scrapes its collection. `--all`, `--list`, and
+session and only reads/re-scrapes its collection. `--all`, `--full-title`
+(titles saved before the full printed title was stored), `--list`, and
 `--limit=N` are supported. `APP_URL` defaults to http://localhost:3000.
 Scraping goes through the account's registered hosts, so a production app
 needs one. Each title spends the hourly scrape budget (120); when it runs out,

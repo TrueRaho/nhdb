@@ -11,6 +11,7 @@ import { ORIGINAL_PARODY, isOriginalParody, itemLabel, itemUrl, type Item } from
 import { describeRefresh } from "../lib/item-diff";
 import { coverSrc, siteName } from "../lib/sources";
 import type { SimilarItem } from "../lib/titles";
+import { fullTitleExtras } from "../lib/full-title";
 import { getSimilarAction, getTitleAction } from "../app/actions";
 import { GhostTagChips } from "./GhostTags";
 import { favoriteKey, type FavoriteKind } from "../lib/favorite";
@@ -139,7 +140,10 @@ function DetailModalInner({
   };
 
   const displayName = item.alterName || item.titleName;
-  const origName = item.alterName ? item.titleName : null;
+  // Under the heading, what it does not say. A renamed title: the site's whole
+  // title. Otherwise: the full printed title with the name written as "…" —
+  // circle, event, magazine issue, language (lib/full-title.ts).
+  const origName = item.alterName ? item.fullTitle || item.titleName : fullTitleExtras(item.fullTitle, item.titleName);
 
   const commitEdit = () => {
     setEditing(false);
@@ -214,7 +218,9 @@ function DetailModalInner({
               {displayName}
             </h2>
             {origName && (
-              <div className="font-mono text-[10px] text-nh-text-3 truncate">{origName}</div>
+              <div className="font-mono text-[10px] leading-snug text-nh-text-3 break-words">
+                {origName}
+              </div>
             )}
             {editing ? (
               <Input
@@ -238,11 +244,12 @@ function DetailModalInner({
                 className="h-auto justify-start gap-1.5 rounded-md border border-dashed bg-transparent px-2 py-1 font-mono text-[11px] hover:bg-transparent"
                 style={{
                   borderColor: "var(--nh-border-strong)",
-                  color: item.alterName ? "var(--nh-accent)" : "var(--nh-text-3)",
+                  color: "var(--nh-text-3)",
                 }}
               >
                 <Pencil className="size-2.5" />
-                {item.alterName || "add custom name…"}
+                {/* The name itself is the heading already. */}
+                {item.alterName ? "edit custom name" : "add custom name…"}
               </Button>
             )}
             <div className="flex gap-2.5 mt-1 flex-wrap">
@@ -315,6 +322,13 @@ function DetailModalInner({
                   <span className="block font-mono text-[9px] text-nh-text-3">
                     {s.shared} shared tags
                   </span>
+                  {s.sharedTags.length > 0 && (
+                    // The rarest of them: what the two titles have in common
+                    // that most of the collection does not.
+                    <span className="line-clamp-2 break-words font-mono text-[9px] leading-snug text-nh-text-2" title={s.sharedTags.join(", ")}>
+                      {s.sharedTags.join(" · ")}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>

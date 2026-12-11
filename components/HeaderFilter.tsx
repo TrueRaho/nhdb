@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpDown, BarChart3, BookOpen, Clock, Eye, Gauge, Layers, Plus, Search, Shuffle, SlidersHorizontal, Star, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Slider } from "@/components/ui/slider";
 import { ScrapeBadge } from "./ScrapeBadge";
 import { AccountAvatar, accountName } from "./AccountAvatar";
+import { edgeFade, useScrollEdges } from "./useScrollEdges";
 import { parodyLabel } from "../lib/data";
 import { Tabs } from "@base-ui/react/tabs";
 import { Segmented, SegmentedToggle, type SegmentOption } from "./Primitives";
@@ -258,6 +259,12 @@ export function FilterSheet({ open, onClose, filters, setFilters, dataset, activ
   activeSection: string; setActiveSection: (s: string) => void;
 }) {
   const [tagSearch, setTagSearch] = useState("");
+  // Eight tabs do not fit a phone: fade the cut-off end, and bring the active
+  // tab into view (opened on "groups", or moved to with the arrow keys).
+  const { attach: attachStrip, element: strip, edges: stripEdges } = useScrollEdges<HTMLDivElement>();
+  useEffect(() => {
+    strip?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [strip, activeSection]);
 
   const sections = [
     { id: "sort", label: "sort", count: filters.sortField !== "added-at" || filters.sortDir !== "desc" ? 1 : 0 },
@@ -321,6 +328,8 @@ export function FilterSheet({ open, onClose, filters, setFilters, dataset, activ
             (--active-tab-*) instead of assuming equal columns. */}
         <Tabs.Root value={activeSection} onValueChange={(v) => setActiveSection(String(v))} className="flex min-h-0 flex-1 flex-col">
           <Tabs.List
+            ref={attachStrip}
+            style={edgeFade(stripEdges, 48)}
             aria-label="Filter sections"
             // Typography on the list, inherited by the tabs: see the note on
             // SEGMENT_SIZES in Primitives.tsx about font utilities on <button>.
@@ -528,7 +537,7 @@ export const READ_OPTIONS: { id: ReadFilter; label: string; sub: string }[] = [
 // segment sitting under the read-status control — now it is one.
 const ALTER_OPTIONS: SegmentOption<boolean>[] = [
   { id: false, label: "any", sub: "with or without" },
-  { id: true, label: "missing", sub: "no manual alter name" },
+  { id: true, label: "missing", sub: "no custom name yet" },
 ];
 
 function FilterStatus({ filters, setFilters }: { filters: Filters; setFilters: React.Dispatch<React.SetStateAction<Filters>> }) {
@@ -542,9 +551,9 @@ function FilterStatus({ filters, setFilters }: { filters: Filters; setFilters: R
         onChange={(read) => setFilters(f => ({ ...f, read }))}
       />
 
-      <div className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3 mb-1.5 mt-3.5">alter name</div>
+      <div className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3 mb-1.5 mt-3.5">custom name</div>
       <Segmented
-        label="Alter name" size="md" fullWidth
+        label="Custom name" size="md" fullWidth
         value={filters.noAlter}
         options={ALTER_OPTIONS}
         onChange={(noAlter) => setFilters(f => ({ ...f, noAlter }))}
