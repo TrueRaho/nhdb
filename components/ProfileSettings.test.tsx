@@ -55,3 +55,12 @@ describe("ProfileSettings", () => {
     expect(changePassword).not.toHaveBeenCalled();
   });
 });
+
+describe("profile forms", () => {
+  it("post, so a submit before React owns them never puts a password in the URL", () => {
+    const { container } = render(<ProfileSettings initialName="Alice" />);
+    const forms = [...container.querySelectorAll("form")];
+    expect(forms).toHaveLength(2);
+    for (const form of forms) expect(form.getAttribute("method")).toBe("post");
+  });
+});

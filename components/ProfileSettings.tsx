@@ -81,7 +81,7 @@ function NameForm({ initialName }: { initialName: string }) {
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-2.5 p-4">
+    <form method="post" onSubmit={submit} className="flex flex-col gap-2.5 p-4">
       <FieldBlock htmlFor={inputId} label="Name">
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input
@@ -137,7 +137,7 @@ function PasswordForm() {
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-3 p-4">
+    <form method="post" onSubmit={submit} className="flex flex-col gap-3 p-4">
       <div className="grid gap-3 sm:grid-cols-2">
         <FieldBlock htmlFor={`${id}-current`} label="Current password">
           <Input

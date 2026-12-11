@@ -34,6 +34,19 @@ afterEach(() => {
 beforeEach(() => vi.clearAllMocks());
 
 describe("auth forms", () => {
+  // A form submitted before React owns it is a plain browser submit; with the
+  // default GET the email and password land in the address bar, history and
+  // server logs. POST keeps them in the body.
+  it.each(["sign-in", "sign-up", "verify-email", "forgot-password"] as const)(
+    "posts every %s form, so an early submit never puts it in the URL",
+    (mode) => {
+      const { container } = render(<AuthForm mode={mode} next="/" />);
+      const forms = [...container.querySelectorAll("form")];
+      expect(forms.length).toBeGreaterThan(0);
+      for (const form of forms) expect(form.getAttribute("method")).toBe("post");
+    },
+  );
+
   it("tells a wrong password apart from an unreachable service", async () => {
     // What the SDK really does: it throws, with a normalized code.
     signIn.mockRejectedValueOnce(new AuthApiError("Invalid login credentials", 400, "invalid_credentials"))

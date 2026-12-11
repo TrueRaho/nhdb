@@ -274,14 +274,14 @@ export function AuthForm({ mode, next, initialEmail = "", codeSent = true, signe
   );
 
   const codeForm = (
-    <form onSubmit={verifyCode} aria-busy={busy === "verify"} className="flex flex-col gap-3">
+    <form method="post" onSubmit={verifyCode} aria-busy={busy === "verify"} className="flex flex-col gap-3">
       {codeField}
       <PrimaryButton busy={busy === "verify"} disabled={pending}>Verify code</PrimaryButton>
     </form>
   );
 
   const sendForm = (
-    <form onSubmit={(e) => { e.preventDefault(); void sendCode(); }} aria-busy={busy === "send"} className="flex flex-col gap-3">
+    <form method="post" onSubmit={(e) => { e.preventDefault(); void sendCode(); }} aria-busy={busy === "send"} className="flex flex-col gap-3">
       {emailField}
       <Button
         type="submit" variant="outline" disabled={pending} focusableWhenDisabled
@@ -336,7 +336,7 @@ export function AuthForm({ mode, next, initialEmail = "", codeSent = true, signe
       </header>
 
       {!byCode && (
-        <form onSubmit={submit} aria-busy={pending} className="flex flex-col gap-4">
+        <form method="post" onSubmit={submit} aria-busy={pending} className="flex flex-col gap-4">
           <Reveal open={signingUp}>
             <TextField id="name" label="Name" name="name" autoComplete="name" required={signingUp} maxLength={100} readOnly={pending} placeholder="what should we call you" />
           </Reveal>
@@ -396,7 +396,7 @@ export function AuthForm({ mode, next, initialEmail = "", codeSent = true, signe
         <ol className="flex flex-col gap-6">
           <Step n={1} title="Get a code">{sendForm}</Step>
           <Step n={2} title="Choose a new password" last>
-            <form onSubmit={resetPassword} aria-busy={busy === "reset"} className="flex flex-col gap-3">
+            <form method="post" onSubmit={resetPassword} aria-busy={busy === "reset"} className="flex flex-col gap-3">
               {codeField}
               <TextField
                 id="new-password" label="New password" name="new-password" type={showPassword ? "text" : "password"}
