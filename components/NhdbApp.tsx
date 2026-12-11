@@ -122,11 +122,14 @@ function datasetFromPayload(d: DatasetPayload): Dataset {
 }
 
 export default function NhdbApp({
-  userId, initialItems, initialTotal, dataset: datasetPayload, pageSize, favoriteKeys, hasScraperHost, account,
+  userId, initialItems, initialTotal, initialTitleTotal, dataset: datasetPayload, pageSize, favoriteKeys, hasScraperHost, account,
 }: {
   userId: string;
   initialItems: Item[];
+  /** Cards on the gallery: a folded series is one. */
   initialTotal: number;
+  /** Titles matching, when series are folded (then fewer cards than titles). */
+  initialTitleTotal?: number;
   dataset: DatasetPayload;
   pageSize: number;
   /** favoriteKey strings of the user's favourite names, for the stars in a title's details. */
@@ -141,6 +144,9 @@ export default function NhdbApp({
 
   const [items, setItems] = useState<Item[]>(initialItems);
   const [total, setTotal] = useState(initialTotal);
+  const [titleTotal, setTitleTotal] = useState<number | undefined>(initialTitleTotal);
+  /** Moves the titles count along with an optimistic change to the cards. */
+  const shiftTitles = (n: number) => setTitleTotal(t => (t === undefined ? t : Math.max(0, t + n)));
   const [baseTotal, setBaseTotal] = useState<number | undefined>(undefined);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
@@ -267,6 +273,7 @@ export default function NhdbApp({
       pageMax: currentFilters.pageMax < dataset.pageMax ? currentFilters.pageMax : undefined,
       read: currentFilters.read === "all" ? undefined : currentFilters.read,
       noAlter: currentFilters.noAlter || undefined,
+      groupSeries: currentFilters.groupSeries || undefined,
       sortField: currentFilters.sortField,
       sortDir: currentFilters.sortDir,
       seed: currentFilters.sortField === "random" ? seedRef.current : undefined,
@@ -275,6 +282,7 @@ export default function NhdbApp({
     }).then((res) => {
       if (id !== queryIdRef.current) return;
       setTotal(res.total);
+      setTitleTotal(res.titles);
       setBaseTotal(res.baseTotal);
       // Dedup on append: optimistic add/delete (and tied server sorts) can shift
       // offsets, so a page may overlap rows we already have — duplicate
@@ -307,6 +315,9 @@ export default function NhdbApp({
     if (loading || items.length >= total) return;
     runQuery(items.length, true, search, filters);
   };
+
+  // A title left its series: the folded cards changed, so the first page is read again.
+  const onSeriesChange = () => runQuery(0, false, search, filters);
 
   const onRetryQuery = () => {
     const { offset, append } = lastQuery.current;
@@ -386,6 +397,7 @@ export default function NhdbApp({
     deletedRef.current.add(hashtag);
     setItems(c => c.filter(x => x.hashtag !== hashtag));
     setTotal(t => Math.max(0, t - 1));
+    shiftTitles(-1);
     setDetailItem(null);
     deleteTitleAction(hashtag).catch(err => {
       // Roll the optimistic removal back — the row still exists server-side,
@@ -394,6 +406,7 @@ export default function NhdbApp({
       deletedRef.current.delete(hashtag);
       setItems(c => (c.some(x => x.hashtag === hashtag) ? c : [removed, ...c]));
       setTotal(t => t + 1);
+      shiftTitles(1);
       showNotice("error", `Could not delete “${removed.alterName || removed.titleName}”. It is back in the list.`);
     });
   };
@@ -500,6 +513,7 @@ export default function NhdbApp({
       return [...added.filter(x => !current.has(x.hashtag)), ...c];
     });
     setTotal(t => t + added.length);
+    shiftTitles(added.length);
   };
 
   if (viewport === null) {
@@ -512,7 +526,7 @@ export default function NhdbApp({
       <DeepLinkAdd onOpen={openAdd} onNothing={onDeepLinkNothing} />
       <div className="min-h-screen bg-nh-bg">
         <NhdbDesktop
-          items={items} total={total} totalEver={totalEver} dataset={dataset}
+          items={items} total={total} titleTotal={titleTotal} totalEver={totalEver} dataset={dataset}
           activeFilterCount={activeFilterCount}
           search={searchInput} setSearch={setSearchInput}
           filters={filters} setFilters={setFilters}
@@ -521,7 +535,7 @@ export default function NhdbApp({
           view={view} setView={setView}
           onTagClick={onTagClick} onCardTagClick={onCardTagClick} onArtistClick={onArtistClick} activeTags={activeTags}
           onChipClick={onChipClick} onDelete={onDelete} onRead={onRead}
-          onAlterName={onAlterName} onRefresh={onRefresh}
+          onAlterName={onAlterName} onRefresh={onRefresh} onSeriesChange={onSeriesChange}
           favorites={favorites} onFavorite={onFavorite}
           recentAdds={recentAdds} density="comfortable" onAddItems={onAddItems}
           loading={loading} onLoadMore={onLoadMore} queryError={queryError} onRetryQuery={onRetryQuery}
@@ -549,7 +563,7 @@ export default function NhdbApp({
         />
         <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-2">
           <div className="font-mono text-[10px] uppercase tracking-wider text-nh-text-3">
-            {resultCount(total, totalEver, baseTotal)}
+            {resultCount(total, totalEver, baseTotal, titleTotal)}
           </div>
           <div className="flex-1" />
           <button
@@ -593,7 +607,7 @@ export default function NhdbApp({
       <FilterSheet
         open={filterOpen} onClose={() => setFilterOpen(false)}
         filters={filters} setFilters={setFilters}
-        dataset={{ ...dataset, matchingCount: total }}
+        dataset={{ ...dataset, matchingCount: titleTotal ?? total }}
         activeSection={filterSection} setActiveSection={setFilterSection}
       />
       <DetailModal
@@ -607,6 +621,7 @@ export default function NhdbApp({
         onRefresh={onRefresh}
         favorites={favorites}
         onFavorite={onFavorite}
+        onSeriesChange={onSeriesChange}
       />
       <AddModal open={addOpen} onClose={() => setAddOpen(false)} recentAdds={recentAdds} onAdd={onAddItems} hasScraperHost={hasScraperHost} />
       <Notice notice={notice} onDismiss={dismissNotice} />

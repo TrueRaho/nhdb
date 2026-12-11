@@ -8,6 +8,14 @@ import { publicDispatcher } from "@/lib/public-fetch";
 vi.mock("@/lib/titles", () => ({
   upsertScrapedTitle: vi.fn(async () => ({ hashtag: 177013 })),
 }));
+// The same-work lookup reads the collection (prisma); none by default.
+vi.mock("@/lib/duplicates", () => ({
+  findSameWorks: vi.fn(async () => []),
+}));
+// So does the series lookup; no series by default.
+vi.mock("@/lib/series", () => ({
+  countSeriesParts: vi.fn(async () => 0),
+}));
 vi.mock("@/lib/session", () => ({
   requireUserId: vi.fn(async () => "user-a"),
   UnauthorizedError: class UnauthorizedError extends Error {},
@@ -59,6 +67,8 @@ import { assertReachableHost } from "@/lib/net-guard";
 import { requireUserId, UnauthorizedError } from "@/lib/session";
 import { revalidateTag } from "next/cache";
 import { upsertScrapedTitle } from "@/lib/titles";
+import { findSameWorks } from "@/lib/duplicates";
+import { countSeriesParts } from "@/lib/series";
 import { ScrapeError, scrapeTitle } from "@/lib/scraper";
 
 const nativeFetch = globalThis.fetch;
@@ -257,7 +267,7 @@ describe("POST /api/scrape — proxy host fallthrough", () => {
     const calls = stubHosts({ status: 200, body: { scraped: SCRAPED, via: "impit" } });
     const res = await POST(req({ input: "177013", persist: false }));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ scraped: SCRAPED, via: "impit" });
+    expect(await res.json()).toEqual({ scraped: SCRAPED, via: "impit", sameWorks: [], seriesParts: 0 });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("http://primary.test/scrape");
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe("Bearer s3cret");
@@ -305,6 +315,53 @@ describe("POST /api/scrape — proxy host fallthrough", () => {
     expect(tags).toEqual(
       expect.arrayContaining(["titles-list:user-a", "dataset:user-a", "stats:user-a", "title:user-a:177013", "similar:user-a:177013", "similar:user-a"]),
     );
+  });
+});
+
+describe("POST /api/scrape — the same work already saved", () => {
+  const SAVED = { hashtag: 160000, titleName: "Moonlit Garden", pages: 30 };
+
+  it("names the collection's copies of the work in a preview", async () => {
+    vi.mocked(findSameWorks).mockResolvedValueOnce([SAVED as never]);
+    stubHosts({ status: 200, body: { scraped: SCRAPED, via: "impit" } });
+    const res = await POST(req({ input: "177013", persist: false }));
+    expect(res.status).toBe(200);
+    expect((await res.json()).sameWorks).toEqual([SAVED]);
+    expect(findSameWorks).toHaveBeenCalledExactlyOnceWith("user-a", expect.objectContaining({ source_id: "177013" }));
+  });
+
+  it("keeps the scrape the user paid for when the lookup fails", async () => {
+    vi.mocked(findSameWorks).mockRejectedValueOnce(new Error("database away"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    stubHosts({ status: 200, body: { scraped: SCRAPED, via: "impit" } });
+    const res = await POST(req({ input: "177013", persist: false }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ scraped: SCRAPED, via: "impit", sameWorks: [], seriesParts: 0 });
+    error.mockRestore();
+  });
+
+  it("does not look when the title is saved straight away", async () => {
+    stubHosts({ status: 200, body: { scraped: SCRAPED, via: "impit" } });
+    const res = await POST(req({ input: "177013" }));
+    expect(res.status).toBe(200);
+    expect(findSameWorks).not.toHaveBeenCalled();
+    expect(countSeriesParts).not.toHaveBeenCalled();
+  });
+
+  it("says how many parts of its series are saved, and 0 when that lookup fails", async () => {
+    vi.mocked(countSeriesParts).mockResolvedValueOnce(3);
+    stubHosts({ status: 200, body: { scraped: SCRAPED, via: "impit" } });
+    const res = await POST(req({ input: "177013", persist: false }));
+    expect((await res.json()).seriesParts).toBe(3);
+    expect(countSeriesParts).toHaveBeenCalledExactlyOnceWith("user-a", expect.objectContaining({ source_id: "177013" }));
+
+    vi.mocked(countSeriesParts).mockRejectedValueOnce(new Error("database away"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    stubHosts({ status: 200, body: { scraped: SCRAPED, via: "impit" } });
+    const failed = await POST(req({ input: "177013", persist: false }));
+    expect(failed.status).toBe(200);
+    expect(await failed.json()).toEqual({ scraped: SCRAPED, via: "impit", sameWorks: [], seriesParts: 0 });
+    error.mockRestore();
   });
 });
 
@@ -362,7 +419,7 @@ describe("POST /api/scrape — direct scrape (no proxy hosts)", () => {
     vi.mocked(scrapeTitle).mockResolvedValueOnce({ scraped: SCRAPED, via: "impit" });
     const res = await POST(req({ input: "177013", persist: false }));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ scraped: SCRAPED, via: "impit" });
+    expect(await res.json()).toEqual({ scraped: SCRAPED, via: "impit", sameWorks: [], seriesParts: 0 });
     expect(scrapeTitle).toHaveBeenCalledWith(
       { source: "nhentai", id: "177013", url: "https://nhentai.net/g/177013/" }, { apiKey: null },
     );

@@ -40,15 +40,17 @@ import type { SortField, MatchMode } from "../lib/titles";
 import { READ_OPTIONS, SORT_DIRECTIONS, SORT_FIELDS, MatchToggle, OptionSortToggle, sortOptions, defaultFilters, type Filters, type Dataset, type MatchCategory, type OptionSort } from "./HeaderFilter";
 
 export function NhdbDesktop({
-  items, total, totalEver, dataset, activeFilterCount,
+  items, total, titleTotal, totalEver, dataset, activeFilterCount,
   search, setSearch, filters, setFilters,
   detailItem, setDetailItem, addOpen, setAddOpen,
   view, setView, onTagClick, onCardTagClick, onArtistClick, activeTags, onChipClick, onDelete, onRead, onAlterName, onRefresh,
-  favorites, onFavorite,
+  onSeriesChange, favorites, onFavorite,
   recentAdds, density, onAddItems, loading, onLoadMore, queryError, onRetryQuery,
   baseTotal, widened, hasScraperHost, onClear,
 }: {
   items: Item[]; total: number; totalEver: number; dataset: Dataset;
+  /** Titles matching when series are folded: `total` then counts cards. */
+  titleTotal?: number;
   activeFilterCount: number;
   search: string; setSearch: (s: string) => void;
   filters: Filters; setFilters: React.Dispatch<React.SetStateAction<Filters>>;
@@ -66,6 +68,7 @@ export function NhdbDesktop({
   onRead: () => Promise<void>;
   onAlterName: (value: string) => Promise<void>;
   onRefresh: () => Promise<Item | null>;
+  onSeriesChange: () => void;
   favorites: ReadonlySet<string>;
   onFavorite: (kind: FavoriteKind, name: string, on: boolean) => Promise<void>;
   recentAdds: Item[]; density: "comfortable" | "compact";
@@ -88,7 +91,7 @@ export function NhdbDesktop({
           <DesktopSidebar
             filters={filters} setFilters={setFilters}
             dataset={dataset} activeFilterCount={activeFilterCount}
-            matchingCount={total} totalCount={totalEver}
+            matchingCount={titleTotal ?? total} totalCount={totalEver}
           />
         )}
         <div
@@ -96,7 +99,7 @@ export function NhdbDesktop({
           className="flex-1 overflow-auto px-7 pt-5 pb-16 min-w-0"
         >
           {view === "gallery" && (
-            <DesktopGallery items={items} total={total} totalCount={totalEver}
+            <DesktopGallery items={items} total={total} titleTotal={titleTotal} totalCount={totalEver}
               filters={filters} onOpen={setDetailItem} onTagClick={onCardTagClick}
               onArtistClick={onArtistClick} activeTags={activeTags}
               density={density} loading={loading} onLoadMore={onLoadMore}
@@ -126,6 +129,7 @@ export function NhdbDesktop({
               onOpen={setDetailItem}
               onAlterName={onAlterName}
               onRefresh={onRefresh}
+              onSeriesChange={onSeriesChange}
               favorites={favorites}
               onFavorite={onFavorite}
               embedded
@@ -251,6 +255,16 @@ function DesktopHeader({ search, setSearch, onAdd, view, setView }: {
   );
 }
 
+/** "status", or what the status settings narrow or change: "status · unread · every part". */
+function statusTitle(filters: Filters): string {
+  const set = [
+    filters.read !== "all" ? filters.read : null,
+    filters.noAlter ? "no alter" : null,
+    filters.groupSeries ? null : "every part",
+  ].filter(Boolean);
+  return set.length ? `status · ${set.join(" · ")}` : "status";
+}
+
 function DesktopSidebar({ filters, setFilters, dataset, activeFilterCount, matchingCount, totalCount }: {
   filters: Filters; setFilters: React.Dispatch<React.SetStateAction<Filters>>;
   dataset: Dataset; activeFilterCount: number; matchingCount: number; totalCount: number;
@@ -298,7 +312,7 @@ function DesktopSidebar({ filters, setFilters, dataset, activeFilterCount, match
         <SortControl filters={filters} setFilters={setFilters} />
       </SidebarGroup>
 
-      <SidebarGroup title={filters.read === "all" && !filters.noAlter ? "status" : `status · ${[filters.read !== "all" ? filters.read : null, filters.noAlter ? "no alter" : null].filter(Boolean).join(" · ")}`} open={openSection.status} onToggle={() => tog("status")}>
+      <SidebarGroup title={statusTitle(filters)} open={openSection.status} onToggle={() => tog("status")}>
         <Segmented
           label="Read status" fullWidth
           value={filters.read}
@@ -312,6 +326,13 @@ function DesktopSidebar({ filters, setFilters, dataset, activeFilterCount, match
           <SegmentedToggle
             label="Only titles without a custom name" value={filters.noAlter} options={ON_OFF}
             onChange={(noAlter) => setFilters(f => ({ ...f, noAlter }))}
+          />
+        </div>
+        <div className="mt-2 flex items-center gap-1.5">
+          <span className="font-mono text-[9px] uppercase tracking-wider text-nh-text-3">series as one card</span>
+          <SegmentedToggle
+            label="Show each series as one card" value={filters.groupSeries} options={ON_OFF}
+            onChange={(groupSeries) => setFilters(f => ({ ...f, groupSeries }))}
           />
         </div>
       </SidebarGroup>
@@ -521,10 +542,10 @@ function SortControl({ filters, setFilters }: { filters: Filters; setFilters: Re
 }
 
 function DesktopGallery({
-  items, total, totalCount, filters, onOpen, onTagClick, onArtistClick, activeTags, density, loading, onLoadMore,
+  items, total, titleTotal, totalCount, filters, onOpen, onTagClick, onArtistClick, activeTags, density, loading, onLoadMore,
   queryError, onRetryQuery, baseTotal, widened, empty,
 }: {
-  items: Item[]; total: number; totalCount: number; filters: Filters;
+  items: Item[]; total: number; titleTotal?: number; totalCount: number; filters: Filters;
   onOpen: (i: Item) => void; onTagClick: (t: string) => void;
   onArtistClick: (name: string) => void; activeTags: ReadonlySet<string>;
   density: "comfortable" | "compact";
@@ -545,7 +566,7 @@ function DesktopGallery({
           library
         </h1>
         <span className="font-mono text-[11px] tracking-wide text-nh-text-3">
-          {resultCount(total, totalCount, baseTotal)} · sort {filters.sortField.replace(/-/g, " ")} · {filters.sortDir}
+          {resultCount(total, totalCount, baseTotal, titleTotal)} · sort {filters.sortField.replace(/-/g, " ")} · {filters.sortDir}
         </span>
       </div>
       {queryError && <QueryFailed onRetry={onRetryQuery} loading={loading} className="mb-3" />}

@@ -114,6 +114,36 @@ describe("QuickAdd — full title", () => {
   });
 });
 
+describe("QuickAdd — the same work under another id", () => {
+  it("warns before the save, naming the copy already kept", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ scraped: scraped(177013), via: "impit", sameWorks: [{ ...existingItem(160000, "Garden"), pages: 30 }] }),
+    }) as unknown as Response));
+    render(<QuickAdd titleRef={nh(177013)} />);
+    await waitFor(() => expect(screen.getByText(/same work already in your library: #160000 “Garden” · 30p/)).toBeTruthy());
+    // Only a warning: the title can still be saved.
+    expect(button().disabled).toBe(false);
+  });
+
+  it("says when the title continues a series already saved", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true, status: 200,
+      json: async () => ({ scraped: scraped(177013), via: "impit", sameWorks: [], seriesParts: 1 }),
+    }) as unknown as Response));
+    render(<QuickAdd titleRef={nh(177013)} />);
+    await waitFor(() => expect(screen.getByText("continues a series: 1 part already in your library")).toBeTruthy());
+  });
+
+  it("says nothing when the host predates the lookup", async () => {
+    stubScrape({ ok: true });
+    render(<QuickAdd titleRef={nh(177013)} />);
+    await waitFor(() => expect(button().disabled).toBe(false));
+    expect(screen.queryByText(/same work already/)).toBeNull();
+    expect(screen.queryByText(/continues a series/)).toBeNull();
+  });
+});
+
 describe("QuickAdd — title already in the collection", () => {
   it("skips the scraper entirely and leaves the name field empty", async () => {
     vi.mocked(findExistingTitlesAction).mockResolvedValueOnce([existingItem(661586, "Hard training") as never]);

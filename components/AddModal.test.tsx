@@ -33,3 +33,34 @@ describe("add flow scraper setup", () => {
     expect(screen.getByRole("link", { name: "Set up a scraper host" }).getAttribute("href")).toBe("/account");
   });
 });
+
+describe("add list: the same work under another id", () => {
+  const item = (hashtag: number, alterName = "") => ({
+    hashtag, source: "nhentai", sourceId: String(hashtag), url: `https://nhentai.net/g/${hashtag}/`,
+    titleName: "Tsuki no Niwa", alterName, imageLink: "", pages: 30, tags: [], artists: ["kumo"], groups: [],
+    characters: [], parodies: [], uploadedAt: 10, addedAt: 0, readCount: 0, lastReadAt: null,
+  });
+  const withJob = (sameAs?: ReturnType<typeof item>[], seriesParts?: number) => vi.mocked(useScrapeJobs).mockReturnValue({
+    jobs: [{ key: "nhentai:170000", input: "170000", status: "ready", item: item(170000), sameAs, seriesParts }],
+    scrapingCount: 0, readyCount: 1, startScrape: vi.fn(), dismiss: vi.fn(), retry: vi.fn(), commitReady: vi.fn(),
+  });
+
+  it("names the copy already kept on the row being reviewed", () => {
+    withJob([item(160000, "Garden")]);
+    render(<AddModal open onClose={vi.fn()} recentAdds={[]} hasScraperHost />);
+    expect(screen.getByText("same work already in your library: #160000 “Garden” · 30p")).toBeTruthy();
+  });
+
+  it("says nothing for a title with no copy", () => {
+    withJob();
+    render(<AddModal open onClose={vi.fn()} recentAdds={[]} hasScraperHost />);
+    expect(screen.queryByText(/same work already/)).toBeNull();
+    expect(screen.queryByText(/continues a series/)).toBeNull();
+  });
+
+  it("says when the title continues a series already saved", () => {
+    withJob(undefined, 2);
+    render(<AddModal open onClose={vi.fn()} recentAdds={[]} hasScraperHost />);
+    expect(screen.getByText("continues a series: 2 parts already in your library")).toBeTruthy();
+  });
+});

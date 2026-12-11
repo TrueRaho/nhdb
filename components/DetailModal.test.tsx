@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../app/actions", () => ({
   getSimilarAction: vi.fn(async () => []),
   getTitleAction: vi.fn(async () => null),
+  getSeriesAction: vi.fn(async () => []),
+  leaveSeriesAction: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock("./GhostTags", () => ({ GhostTagChips: () => null }));
 import { DetailModal } from "./DetailModal";

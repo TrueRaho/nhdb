@@ -14,6 +14,7 @@ import type { SimilarItem } from "../lib/titles";
 import { fullTitleExtras } from "../lib/full-title";
 import { getSimilarAction, getTitleAction } from "../app/actions";
 import { GhostTagChips } from "./GhostTags";
+import { SeriesStrip } from "./SeriesStrip";
 import { favoriteKey, type FavoriteKind } from "../lib/favorite";
 import { cn } from "@/lib/utils";
 import { useSheetDialog } from "./useSheetDialog";
@@ -36,6 +37,8 @@ type DetailModalProps = {
   /** favoriteKey strings of the names that are favourites; stars are hidden without onFavorite. */
   favorites?: ReadonlySet<string>;
   onFavorite?: (kind: FavoriteKind, name: string, on: boolean) => Outcome;
+  /** The title left its series: the gallery's folded cards are out of date. */
+  onSeriesChange?: () => void;
 };
 
 type Status = { tone: "busy" | "done" | "error"; text: string };
@@ -52,6 +55,7 @@ export function DetailModal({ item, ...rest }: DetailModalProps) {
 
 function DetailModalInner({
   item, onClose, onTagClick, onDelete, onRead, onOpen, onAlterName, onRefresh, embedded, favorites, onFavorite,
+  onSeriesChange,
 }: DetailModalProps & { item: Item }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.alterName ?? "");
@@ -278,6 +282,11 @@ function DetailModalInner({
           <DateCell label="added" days={item.addedAt} fmt={daysAgoLabel} />
           <DateCell label="last read" days={item.lastReadAt} fmt={daysAgoLabel} />
         </div>
+
+        <SeriesStrip
+          item={item} onOpen={onOpen} onLeft={onSeriesChange}
+          onError={(text) => setStatus({ tone: "error", text })}
+        />
 
         <div className="flex flex-col gap-3.5 p-4">
           {(["parodies", "characters", "artists", "groups", "tags"] as const).map((kind) => (

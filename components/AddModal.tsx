@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { NhCover } from "./Primitives";
-import { itemKey, itemLabel, type Item } from "../lib/data";
+import { itemKey, itemLabel, sameWorkLabel, seriesPartsHint, seriesPartsOf, type Item } from "../lib/data";
 import { daysAgoLabel } from "../lib/utils";
 import { fullTitleExtras } from "../lib/full-title";
 import { parseInputs, parseRefKey, refLabel, urlsIn } from "../lib/sources";
@@ -295,7 +295,9 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd, hasScrape
 
 function JobRow({ job, onDismiss, onRetry }: { job: ScrapeJob; onDismiss: () => void; onRetry: () => void }) {
   if (job.status === "duplicate" && job.item) return <DuplicateRow item={job.item} onDismiss={onDismiss} />;
-  if (job.status === "ready" && job.item) return <PreviewRow item={job.item} via={job.via} onDismiss={onDismiss} />;
+  if (job.status === "ready" && job.item) {
+    return <PreviewRow item={job.item} via={job.via} sameAs={job.sameAs} seriesParts={job.seriesParts} onDismiss={onDismiss} />;
+  }
   if (job.status === "error") return <ErrorRow job={job} onDismiss={onDismiss} onRetry={onRetry} />;
   return <ScrapingRow job={job} onDismiss={onDismiss} />;
 }
@@ -388,8 +390,15 @@ function DuplicateRow({ item, onDismiss }: { item: Item; onDismiss: () => void }
   );
 }
 
-function PreviewRow({ item, via, onDismiss }: { item: Item; via?: ScrapeJob["via"]; onDismiss: () => void }) {
+function PreviewRow({ item, via, sameAs, seriesParts, onDismiss }: {
+  item: Item;
+  via?: ScrapeJob["via"];
+  sameAs?: Item[];
+  seriesParts?: number;
+  onDismiss: () => void;
+}) {
   const extras = fullTitleExtras(item.fullTitle, item.titleName);
+  const known = Array.isArray(sameAs) ? sameAs : [];
   return (
     <div className="flex gap-2.5 p-2 rounded-lg bg-nh-surface-2 border border-nh-border">
       <div className="w-14 shrink-0">
@@ -421,6 +430,17 @@ function PreviewRow({ item, via, onDismiss }: { item: Item; via?: ScrapeJob["via
         <div className="font-mono text-[10px] text-nh-text-3">
           {item.artists[0]} · {item.pages}p · {item.tags.length} tags
         </div>
+        {known.length > 0 && (
+          // The same work under another id — usually the original of a
+          // translation. Saving both is allowed; X drops this one.
+          <p className="font-mono text-[10px] leading-snug text-[#e0a23a]">
+            same work already in your library: {known.map(sameWorkLabel).join(", ")}
+          </p>
+        )}
+        {seriesPartsOf(seriesParts) > 0 && (
+          // Not a warning: the gallery will fold it into the series' card.
+          <p className="font-mono text-[10px] leading-snug text-nh-text-2">{seriesPartsHint(seriesPartsOf(seriesParts))}</p>
+        )}
         <div className="flex gap-0.75 flex-wrap mt-0.5">
           {item.tags.slice(0, 4).map(t => (
             <Badge

@@ -166,6 +166,31 @@ describe("scrape pool", () => {
     });
   });
 
+  it("keeps what the collection already holds of the title: its copies and its series", async () => {
+    const f = gatedFetch();
+    mount();
+    await act(async () => probe.ctx.startScrape("111111"));
+    const copy = { hashtag: 100000, titleName: "Kaze no Oka", pages: 20 };
+    await act(async () => f.pending[0].respond({
+      ok: true, status: 200,
+      json: async () => ({ scraped: scrapedFor(111111), via: "impit", sameWorks: [copy], seriesParts: 2 }),
+    }));
+    await waitFor(() => expect(probe.ctx.jobs[0]).toMatchObject({ status: "ready", sameAs: [copy], seriesParts: 2 }));
+  });
+
+  it("keeps no series count that is not one", async () => {
+    const f = gatedFetch();
+    mount();
+    await act(async () => probe.ctx.startScrape("111111"));
+    await act(async () => f.pending[0].respond({
+      ok: true, status: 200,
+      json: async () => ({ scraped: scrapedFor(111111), via: "impit", seriesParts: "lots" }),
+    }));
+    await waitFor(() => expect(probe.ctx.jobs[0].status).toBe("ready"));
+    expect(probe.ctx.jobs[0]).not.toHaveProperty("seriesParts");
+    expect(probe.ctx.jobs[0]).not.toHaveProperty("sameAs");
+  });
+
   it("queues titles from any site and drops listings, home pages and prose", async () => {
     const f = gatedFetch();
     mount();

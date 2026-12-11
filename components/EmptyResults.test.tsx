@@ -38,4 +38,11 @@ describe("resultCount", () => {
     expect(resultCount(12, 40, 12)).toBe("12 of 40 titles");
     expect(resultCount(15, 40, 12)).toBe("15 of 40 titles · 3 via related or inferred tags");
   });
+
+  it("counts titles, and the cards they take when series fold", () => {
+    expect(resultCount(30, 40, undefined, 34)).toBe("34 of 40 titles · 30 cards");
+    expect(resultCount(34, 40, undefined, 34)).toBe("34 of 40 titles");
+    // The widening is counted in titles too.
+    expect(resultCount(30, 40, 31, 34)).toBe("34 of 40 titles · 30 cards · 3 via related or inferred tags");
+  });
 });

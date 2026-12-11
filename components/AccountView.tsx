@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import Link from "next/link";
 import { BadgeCheck } from "lucide-react";
 import { PageFrame } from "./PageFrame";
 import { identityPalette, seedFromString } from "@/lib/cover-art";
@@ -81,6 +82,14 @@ export function AccountView({
         <h2 id="export-heading" className="font-display text-lg font-bold">Export my collection</h2>
         <p className="text-sm text-nh-text-2">Download your titles, names, metadata and reading history as JSON. Scraper credentials and API keys are excluded. Up to {EXPORT_LIMIT} exports per UTC day.</p>
         <a href="/api/export" className={`text-sm text-nh-accent underline ${FOCUS_RING}`}>Download collection JSON</a>
+      </section>
+      <section aria-labelledby="duplicates-heading" className="flex flex-col gap-3 rounded-2xl border border-nh-border bg-nh-surface p-5">
+        <h2 id="duplicates-heading" className="font-display text-lg font-bold">Duplicates and series</h2>
+        <p className="text-sm text-nh-text-2">
+          Find titles saved twice — an original and its translation, say — and keep one copy with all its reads.
+          Say which alike titles are parts of one series, which the gallery shows as one card.
+        </p>
+        <Link href="/duplicates" prefetch={false} className={`text-sm text-nh-accent underline ${FOCUS_RING}`}>Look for duplicates and series</Link>
       </section>
       <DeleteAccount />
     </div>

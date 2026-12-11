@@ -164,6 +164,19 @@ Exports stream in batches and exclude additions after their captured start time
 and maximum keys. They are not transactional snapshots: avoid editing your
 collection until the download finishes, and retry if it is interrupted.
 
+`/duplicates` (linked from `/account`) lists titles that look like one work saved
+twice, such as an original and its translation, and keeps one copy with all its
+reads, its earliest added date and a custom name. Adding such a title warns first.
+Chapters are told apart by the full printed title, so run
+`pnpm rescrape --full-title` once on a collection saved before it was kept.
+
+Parts of one series — titles of one artist or group whose names differ only by a
+part number or a part word — are shown in the gallery as one card, which opens at
+the first part you have not read; the title's details list every part. Turn this
+off under the status filters ("series: every part"). Titles that are only alike
+are asked about on the same page as duplicates, and a title can be taken out of
+its series from its details.
+
 New accounts have no scraper hosts. Register your own under `/account` before
 adding titles; production returns a setup error until a host is available. The
 `SCRAPER_SERVICE_URL*` environment variables are a development convenience only.

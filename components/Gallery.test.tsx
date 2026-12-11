@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GalleryCard, cardTags } from "./Gallery";
+import { GalleryCard, cardTags, seriesBadge } from "./Gallery";
 import type { Item } from "../lib/data";
 
 afterEach(cleanup);
@@ -63,5 +63,27 @@ describe("GalleryCard", () => {
   it("has no filter row for a title with neither artist nor tags", () => {
     card({ item: { ...ITEM, artists: [], tags: [] } });
     expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+});
+
+describe("series on a card", () => {
+  it("says how many parts a folded series has, and how many matched", () => {
+    expect(seriesBadge({ size: 3, matching: 3 })).toBe("series · 3");
+    expect(seriesBadge({ size: 3, matching: 2 })).toBe("2 of 3");
+    expect(seriesBadge({ size: 3 })).toBe("series · 3");
+  });
+
+  it("marks a folded series and opens the part it shows", () => {
+    const folded = { ...ITEM, series: { size: 4, matching: 2 } };
+    const h = card({ item: folded });
+    expect(screen.getByText("2 of 4")).toBeTruthy();
+    expect(screen.getByText(/2 of the 4 parts of this series match/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "a synthetic title" }));
+    expect(h.onOpen).toHaveBeenCalledExactlyOnceWith(folded);
+  });
+
+  it("has no series badge on a title of its own", () => {
+    card();
+    expect(screen.queryByText(/series/)).toBeNull();
   });
 });

@@ -6,9 +6,13 @@ vi.mock("../lib/titles", () => ({
   deleteTitle: vi.fn(), markRead: vi.fn(), updateAlterName: vi.fn(), upsertScrapedTitle: vi.fn(),
   queryTitles: vi.fn(), getStats: vi.fn(), getSimilar: vi.fn(), getTitle: vi.fn(),
   getTitlesByHashtags: vi.fn(), getTitlesByRefs: vi.fn(), getTagAffinity: vi.fn(), getGhostTagsFor: vi.fn(),
-  getUnnamedHashtags: vi.fn(), deleteTitles: vi.fn(),
+  getUnnamedHashtags: vi.fn(), deleteTitles: vi.fn(), getSeriesParts: vi.fn(),
 }));
+vi.mock("../lib/duplicates", () => ({ mergeDuplicates: vi.fn(), markDistinct: vi.fn() }));
+vi.mock("../lib/series", () => ({ confirmSeries: vi.fn(), rejectSeries: vi.fn(), leaveSeries: vi.fn() }));
 import * as actions from "./actions";
+import * as duplicates from "../lib/duplicates";
+import * as series from "../lib/series";
 import * as titles from "../lib/titles";
 import { requireUserId } from "../lib/session";
 import { updateTag } from "next/cache";
@@ -37,6 +41,12 @@ const protectedCalls: [string, () => Promise<unknown>][] = [
   ["swipe deck", () => actions.getSwipeDeckAction()],
   ["swipe cards", () => actions.getSwipeCardsAction([1])],
   ["delete list", () => actions.deleteTitlesAction([1])],
+  ["merge duplicates", () => actions.mergeDuplicatesAction(1, [2])],
+  ["not duplicates", () => actions.markDistinctAction([1, 2])],
+  ["series parts", () => actions.getSeriesAction(1)],
+  ["one series", () => actions.confirmSeriesAction([1, 2])],
+  ["not a series", () => actions.rejectSeriesAction([1, 2])],
+  ["leave a series", () => actions.leaveSeriesAction(1)],
 ];
 
 describe("Server Action authorization", () => {
@@ -56,6 +66,7 @@ describe("Server Action authorization", () => {
     vi.mocked(requireUserId).mockRejectedValue(new Error("Unauthorized"));
     await expect(call()).rejects.toThrow("Unauthorized");
     for (const operation of Object.values(titles)) expect(operation).not.toHaveBeenCalled();
+    for (const operation of Object.values(series)) expect(operation).not.toHaveBeenCalled();
     expect(updateTag).not.toHaveBeenCalled();
   });
 
@@ -309,5 +320,83 @@ describe("add flow actions", () => {
       ["some-gallery.net", "https://www.some-gallery.net/g/4242/"],
       ["nhentai", "https://nhentai.net/g/177013/"],
     ]);
+  });
+});
+
+describe("duplicates", () => {
+  class ValidationError extends Error { name = "ValidationError"; }
+
+  it("merges for the session's user and busts what a delete busts, for every title involved", async () => {
+    vi.mocked(duplicates.mergeDuplicates).mockResolvedValue([20, 30]);
+    expect(await actions.mergeDuplicatesAction(10, [20, 30])).toEqual({ deleted: [20, 30] });
+    expect(duplicates.mergeDuplicates).toHaveBeenCalledExactlyOnceWith("user-a", 10, [20, 30]);
+    const tags = vi.mocked(updateTag).mock.calls.map(([tag]) => tag);
+    for (const h of [10, 20, 30]) expect(tags).toContain(`title:user-a:${h}`);
+    expect(tags).toEqual(expect.arrayContaining(["titles-list:user-a", "dataset:user-a", "stats:user-a"]));
+  });
+
+  it("returns our own refusals as data and hides anything else", async () => {
+    vi.mocked(duplicates.mergeDuplicates).mockRejectedValueOnce(new ValidationError("Reload the page."));
+    expect(await actions.mergeDuplicatesAction(10, [20])).toEqual({ error: "Reload the page." });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(duplicates.mergeDuplicates).mockRejectedValueOnce(new Error("connection reset: secret details"));
+    expect(await actions.mergeDuplicatesAction(10, [20])).toEqual({ error: "Could not merge these titles. Try again." });
+    vi.mocked(duplicates.markDistinct).mockRejectedValueOnce(new Error("boom"));
+    expect(await actions.markDistinctAction([10, 20])).toEqual({ error: "Could not save that. Try again." });
+    log.mockRestore();
+    expect(updateTag).not.toHaveBeenCalled();
+  });
+
+  it("rules a group distinct without touching any cached read", async () => {
+    vi.mocked(duplicates.markDistinct).mockResolvedValue();
+    expect(await actions.markDistinctAction([10, 20])).toEqual({ ok: true });
+    expect(duplicates.markDistinct).toHaveBeenCalledExactlyOnceWith("user-a", [10, 20]);
+    expect(updateTag).not.toHaveBeenCalled();
+  });
+});
+
+describe("series", () => {
+  class ValidationError extends Error { name = "ValidationError"; }
+  const title = (hashtag: number) => ({
+    hashtag, source: "nhentai", sourceId: String(hashtag), url: null, titleName: `t${hashtag}`, alterName: null,
+    imageLink: "", pages: 1, uploadedAt: null, createdAt: new Date("2026-01-01"), readCount: 0,
+    lastReadAt: null, artists: [], groups: [], characters: [], parodies: [], tags: [],
+  });
+
+  it("hands the gallery its series badges with the page", async () => {
+    vi.mocked(titles.queryTitles).mockResolvedValue({
+      items: [title(4), title(9)] as never, total: 2, titles: 5, series: { 4: { size: 3, matching: 2 } },
+    });
+    const res = await actions.queryTitlesAction({ groupSeries: true });
+    expect(res.total).toBe(2);
+    expect(res.titles).toBe(5);
+    expect(res.items.map((i) => i.series)).toEqual([{ size: 3, matching: 2 }, undefined]);
+  });
+
+  it.each([
+    ["one series", () => actions.confirmSeriesAction([10, 20]), () => series.confirmSeries],
+    ["not a series", () => actions.rejectSeriesAction([10, 20]), () => series.rejectSeries],
+    ["leave a series", () => actions.leaveSeriesAction(10), () => series.leaveSeries],
+  ] as const)("%s: answers for the session's user and busts the series and the gallery pages", async (_, call, op) => {
+    vi.mocked(op()).mockResolvedValue(undefined as never);
+    expect(await call()).toEqual({ ok: true });
+    expect(vi.mocked(op()).mock.calls[0][0]).toBe("user-a");
+    expect(vi.mocked(updateTag).mock.calls.map(([tag]) => tag)).toEqual(["series:user-a", "titles-list:user-a"]);
+  });
+
+  it("returns our own refusals as data and hides anything else", async () => {
+    vi.mocked(series.leaveSeries).mockRejectedValueOnce(new ValidationError("No longer part of a series."));
+    expect(await actions.leaveSeriesAction(10)).toEqual({ error: "No longer part of a series." });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(series.confirmSeries).mockRejectedValueOnce(new Error("connection reset: secret details"));
+    expect(await actions.confirmSeriesAction([10, 20])).toEqual({ error: "Could not save that. Try again." });
+    log.mockRestore();
+    expect(updateTag).not.toHaveBeenCalled();
+  });
+
+  it("reads a title's parts as Items, in the order given", async () => {
+    vi.mocked(titles.getSeriesParts).mockResolvedValue([title(3), title(1)] as never);
+    expect((await actions.getSeriesAction(1)).map((i) => i.hashtag)).toEqual([3, 1]);
+    expect(titles.getSeriesParts).toHaveBeenCalledWith("user-a", 1);
   });
 });

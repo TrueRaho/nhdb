@@ -47,6 +47,8 @@ export type Filters = {
   pageMin: number; pageMax: number;
   read: ReadFilter;
   noAlter: boolean;
+  /** One card per series (lib/series.ts): a view setting, not a filter. */
+  groupSeries: boolean;
   sortField: SortField; sortDir: "asc" | "desc";
 };
 
@@ -74,6 +76,7 @@ export function defaultFilters(pageMin: number, pageMax: number): Filters {
     pageMax: pageMax || 999,
     read: "all",
     noAlter: false,
+    groupSeries: true,
     sortField: "added-at", sortDir: "desc",
   };
 }
@@ -540,6 +543,12 @@ const ALTER_OPTIONS: SegmentOption<boolean>[] = [
   { id: true, label: "missing", sub: "no custom name yet" },
 ];
 
+// A view setting, not a filter: the same titles either way.
+const SERIES_OPTIONS: SegmentOption<boolean>[] = [
+  { id: true, label: "one card", sub: "parts fold together" },
+  { id: false, label: "every part", sub: "a card per title" },
+];
+
 function FilterStatus({ filters, setFilters }: { filters: Filters; setFilters: React.Dispatch<React.SetStateAction<Filters>> }) {
   return (
     <div className="py-1">
@@ -557,6 +566,14 @@ function FilterStatus({ filters, setFilters }: { filters: Filters; setFilters: R
         value={filters.noAlter}
         options={ALTER_OPTIONS}
         onChange={(noAlter) => setFilters(f => ({ ...f, noAlter }))}
+      />
+
+      <div className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3 mb-1.5 mt-3.5">series</div>
+      <Segmented
+        label="Series" size="md" fullWidth
+        value={filters.groupSeries}
+        options={SERIES_OPTIONS}
+        onChange={(groupSeries) => setFilters(f => ({ ...f, groupSeries }))}
       />
     </div>
   );

@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { itemKey, itemLabel, type Item } from "../lib/data";
+import { itemKey, itemLabel, seriesPartsOf, type Item } from "../lib/data";
 import type { ScrapeVia } from "../lib/scraper";
 import { scrapedRef, type ScrapeResult } from "../lib/scrape-payload";
 import { parseInputs, refKey } from "../lib/sources";
@@ -28,6 +28,14 @@ export interface ScrapeJob {
   errorCode?: string;
   /** Transient progress hint shown while retrying (e.g. waking a cold scraper). */
   note?: string;
+  /**
+   * Titles already in the collection that are this work saved before — the
+   * original of a translation, say. A warning only: the title can still be
+   * saved, and /duplicates merges what should not have been.
+   */
+  sameAs?: Item[];
+  /** Parts already saved of the series this title continues; absent when none. */
+  seriesParts?: number;
 }
 
 interface ScrapeJobsValue {
@@ -245,14 +253,17 @@ function UserScrapeJobsProvider({ userId, children }: { userId: string; children
         // Re-check ownership after the await: a dismiss that landed while the
         // response was in flight must win over the stale result.
         if (inFlight.current.get(placeholderKey) !== token) return;
-        const { scraped, via } = (await res.json()) as { scraped: ScrapeResult; via?: ScrapeVia };
+        const { scraped, via, sameWorks, seriesParts } =
+          (await res.json()) as { scraped: ScrapeResult; via?: ScrapeVia; sameWorks?: Item[]; seriesParts?: number };
         const realKey = refKey(scrapedRef(scraped));
         const item = scrapedToItem(scraped);
+        const sameAs = Array.isArray(sameWorks) && sameWorks.length > 0 ? { sameAs: sameWorks } : {};
+        const series = seriesPartsOf(seriesParts) ? { seriesParts: seriesPartsOf(seriesParts) } : {};
         setJobs((prev) => {
           // If the placeholder was dismissed mid-flight, drop the result.
           if (!prev.some((j) => j.key === placeholderKey)) return prev;
           const without = prev.filter((j) => j.key !== placeholderKey && j.key !== realKey);
-          return [...without, { key: realKey, input: raw, status: "ready", item, raw: scraped, via }];
+          return [...without, { key: realKey, input: raw, status: "ready", item, raw: scraped, via, ...sameAs, ...series }];
         });
         return;
       }
