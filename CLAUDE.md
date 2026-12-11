@@ -142,7 +142,11 @@ Three things here are load-bearing and easy to undo:
   NAT64 IPv6 unwrapped so `::ffff:169.254.169.254` cannot sneak through),
   pins each connection to checked IPs via `lib/public-fetch.ts` (undici socket
   lookup, no second resolution; standard TLS hostname/SNI checks), and the fetch
-  sets `redirect: "error"`. Removing any one of those re-opens it.
+  sets `redirect: "error"`. Removing any one of those re-opens it. Those Agents
+  come from npm undici 8 but are handed to Node's global fetch, whose bundled
+  undici (7.x on Node 24) speaks the v1 handler API, so they are wrapped in
+  `Dispatcher1Wrapper`; unwrapped, every guarded fetch fails with "invalid
+  onRequestStart method" (lib/public-fetch.test.ts catches it).
 - **Secrets are AES-GCM encrypted** (`lib/secret-box.ts`, `SCRAPER_CRED_KEY`) and
   never reach the browser — the UI gets `hasSecret`, not the value. A host whose
   secret will not decrypt is dropped, never called unauthenticated.

@@ -10,7 +10,9 @@ FROM mcr.microsoft.com/playwright:v1.62.1-jammy
 
 WORKDIR /app
 
-# The image bundles Node 20 + corepack; activate the pnpm version pinned in package.json.
+# This tag bundles Node 24 and corepack; activate the pnpm version pinned in
+# package.json. Tags from v1.65 ship Node 26, which no longer includes corepack:
+# moving to one needs `npm install -g corepack` before this line.
 RUN corepack enable
 
 # .dockerignore keeps node_modules/.next/.env/.git out, so this copies source only.

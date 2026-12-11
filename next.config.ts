@@ -23,6 +23,11 @@ const nextConfig: NextConfig = {
     ],
   },
   cacheComponents: true,
+  // Next 16.3+ asks for an explicit choice; false is the prefetching this app
+  // was built and measured with (per-link prefetches, `/` refetched on <Link>
+  // navigation — see CLAUDE.md). Turning Partial Prefetching on changes what
+  // a navigation shows before its request returns, so it is a change of its own.
+  partialPrefetching: false,
   images: {
     // Every cover is loaded through the same-origin proxy /api/cover, never from
     // the site's CDN directly: some CDNs serve only requests carrying their own

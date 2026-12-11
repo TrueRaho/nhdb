@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gzipSync } from "node:zlib";
-import { MockAgent } from "undici";
+import { Dispatcher1Wrapper, MockAgent } from "undici";
 import { publicDispatcher } from "@/lib/public-fetch";
 
 // The route pulls in lib/titles (→ prisma → DATABASE_URL at import time) and
@@ -179,7 +179,9 @@ describe("POST /api/scrape — bounded host answers", () => {
     agent.get("https://compressed.test").intercept({ method: "POST", path: "/scrape" })
       .reply(status, compressed, { headers: { "content-encoding": "gzip", "content-length": String(compressed.byteLength) } });
     vi.mocked(resolveScraperTargets).mockResolvedValueOnce([{ ...DEFAULT_HOSTS[0], url: "https://compressed.test" }]);
-    vi.stubGlobal("fetch", (url: string, init: RequestInit) => nativeFetch(url, { ...init, dispatcher: agent } as RequestInit));
+    // Node's fetch speaks the v1 handler API; undici 8 agents need the bridge (lib/public-fetch.ts).
+    const dispatcher = new Dispatcher1Wrapper(agent);
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => nativeFetch(url, { ...init, dispatcher } as RequestInit));
     try {
       const response = await POST(req({ input: "177013", persist: false }));
       expect(response.status).toBe(502);
