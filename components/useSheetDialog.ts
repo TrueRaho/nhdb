@@ -32,7 +32,10 @@ export function useSheetDialog(active: boolean, onClose: () => void, panel: RefO
         return;
       }
       if (e.key !== "Tab") return;
-      const items = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      // tabIndex -1 also drops the buttons of a toolbar that are not its Tab
+      // stop (useRovingFocus): Tab never lands on them, so neither may the wrap.
+      const items = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)]
+        .filter((el) => el.offsetParent !== null && el.tabIndex >= 0);
       if (items.length === 0) return;
       const first = items[0];
       const last = items[items.length - 1];

@@ -57,3 +57,18 @@ export const scrapeInputOf = (item: Sourced & Pick<Item, "url">): string => item
  */
 export const coverSeed = (item: Pick<Item, "hashtag" | "source" | "sourceId">): number =>
   item.source === "nhentai" ? item.hashtag : seedFromString(itemKey(item));
+
+/**
+ * The parody a work that parodies nothing is filed under. Not a site rule: the
+ * galleries that tag parodies (nhentai, E-Hentai and the sites that copy their
+ * vocabulary) all write `parody:original` for an original work, and the write
+ * boundary folds names to lowercase. So it is shown as "not a parody", kept out
+ * of parody rankings and ghost peer groups, and stays filterable like any name.
+ */
+export const ORIGINAL_PARODY = "original";
+
+export const isOriginalParody = (name: string): boolean => name === ORIGINAL_PARODY;
+
+/** How a parody name reads in a list of parodies. */
+export const parodyLabel = (name: string): string =>
+  isOriginalParody(name) ? "original · not a parody" : name;

@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Slider } from "@/components/ui/slider";
 import { ScrapeBadge } from "./ScrapeBadge";
+import { AccountAvatar, accountName } from "./AccountAvatar";
+import { parodyLabel } from "../lib/data";
 import { Tabs } from "@base-ui/react/tabs";
 import { Segmented, SegmentedToggle, type SegmentOption } from "./Primitives";
 import { RelatedTags } from "./RelatedTags";
@@ -125,10 +127,12 @@ export const SORT_FIELDS: { id: SortField; label: string; icon: typeof Clock }[]
   { id: "random", label: "random", icon: Shuffle },
 ];
 
-export function GalleryHeader({ search, setSearch, onAdd, onStats, statsActive, onOpenSettings, activeFilterCount }: {
+export function GalleryHeader({ search, setSearch, onAdd, onStats, statsActive, onOpenSettings, activeFilterCount, account }: {
   search: string; setSearch: (s: string) => void;
   onAdd: () => void; onStats: () => void; statsActive: boolean;
   onOpenSettings: () => void; activeFilterCount: number;
+  /** Who is signed in: the avatar links to /account (the band above is desktop-only). */
+  account?: { email: string; name: string };
 }) {
   return (
     <div
@@ -186,6 +190,17 @@ export function GalleryHeader({ search, setSearch, onAdd, onStats, statsActive, 
           </Button>
           <ScrapeBadge />
         </div>
+        {account && (
+          <Link
+            href="/account"
+            prefetch={false}
+            title={account.email}
+            aria-label={`Account settings — ${accountName(account.email, account.name)}`}
+            className="grid size-8 place-items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:ring-nh-accent"
+          >
+            <AccountAvatar email={account.email} name={account.name} className="size-7 text-[12px]" />
+          </Link>
+        )}
       </div>
       <div className="flex items-center gap-2 px-3 pb-2">
         <div className="relative flex-1">
@@ -345,7 +360,7 @@ export function FilterSheet({ open, onClose, filters, setFilters, dataset, activ
           )}
           {activeSection === "parodies" && (
             <FilterMulti noun="parodies" options={dataset.allParodies} selected={filters.parodies}
-              onToggle={(v) => toggle("parodies", v)} counts={dataset.parodyCounts} placeholder="search parodies…"
+              onToggle={(v) => toggle("parodies", v)} counts={dataset.parodyCounts} placeholder="search parodies…" labelOf={parodyLabel}
               mode={filters.matchModes.parodies} onModeChange={(m) => setMode("parodies", m)} />
           )}
           {activeSection === "artists" && (
@@ -377,7 +392,7 @@ export function FilterSheet({ open, onClose, filters, setFilters, dataset, activ
   );
 }
 
-function FilterMulti({ noun, options, selected, onToggle, counts, placeholder, mode, onModeChange, related, search: searchProp, setSearch: setSearchProp }: {
+function FilterMulti({ noun, options, selected, onToggle, counts, placeholder, mode, onModeChange, related, labelOf, search: searchProp, setSearch: setSearchProp }: {
   /** What the list holds, for the accessible names of its sort/match controls. */
   noun: string;
   options: string[]; selected: string[]; onToggle: (v: string) => void;
@@ -386,6 +401,8 @@ function FilterMulti({ noun, options, selected, onToggle, counts, placeholder, m
   /** Extra control rendered above the selected chips — the tag section's
    *  related-tag expansion. Only tags pass one. */
   related?: React.ReactNode;
+  /** How an option reads, when that is not its stored name ("original"). */
+  labelOf?: (v: string) => string;
   search?: string; setSearch?: (s: string) => void;
 }) {
   const [searchLocal, setSearchLocal] = useState("");
@@ -395,8 +412,8 @@ function FilterMulti({ noun, options, selected, onToggle, counts, placeholder, m
   const filtered = useMemo(() => {
     const ordered = sortOptions(options, counts, optSort);
     const q = search.toLowerCase();
-    return q ? ordered.filter(o => o.toLowerCase().includes(q)) : ordered;
-  }, [options, counts, search, optSort]);
+    return q ? ordered.filter(o => (labelOf ? labelOf(o) : o).toLowerCase().includes(q)) : ordered;
+  }, [options, counts, search, optSort, labelOf]);
   return (
     <div className="flex flex-col gap-2.5">
       <div className="relative">
@@ -430,7 +447,7 @@ function FilterMulti({ noun, options, selected, onToggle, counts, placeholder, m
               onClick={() => onToggle(s)}
               className="h-auto cursor-pointer rounded-sm border-0 bg-nh-accent px-1.5 py-1 font-mono text-[10px] font-semibold text-[#0a0a0a] gap-1 hover:bg-nh-accent/90"
             >
-              {s}
+              {labelOf ? labelOf(s) : s}
               <X className="size-2.25" strokeWidth={2.4} />
             </Badge>
           ))}
@@ -452,7 +469,7 @@ function FilterMulti({ noun, options, selected, onToggle, counts, placeholder, m
                 tabIndex={-1}
                 className="size-4 rounded-sm shrink-0 pointer-events-none"
               />
-              <span className="flex-1 font-mono text-xs text-nh-text-1 tracking-wide">{o}</span>
+              <span className="flex-1 font-mono text-xs text-nh-text-1 tracking-wide">{labelOf ? labelOf(o) : o}</span>
               <span className="font-mono text-[10px] text-nh-text-3">{counts?.[o] ?? 0}</span>
             </button>
           );

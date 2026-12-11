@@ -5,13 +5,16 @@
 import { PrismaClient } from "./generated/prisma/client";
 import { PrismaNeon } from "@prisma/adapter-neon";
 import { env } from "./env";
-
-const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
+import { withReadRetry } from "./db-retry";
 
 function build(): PrismaClient {
   const adapter = new PrismaNeon({ connectionString: env.DATABASE_URL });
-  return new PrismaClient({ adapter });
+  // A read that hit a connection the pool still thought was alive is tried
+  // once more (lib/db-retry.ts); writes never are.
+  return withReadRetry(new PrismaClient({ adapter }));
 }
+
+const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 
 export const prisma = globalForPrisma.prisma ?? build();
 

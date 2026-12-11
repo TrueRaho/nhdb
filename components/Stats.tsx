@@ -8,6 +8,9 @@ import type { Dataset } from "./HeaderFilter";
 import type { StatsPayload } from "../lib/titles";
 import { getStatsAction } from "../app/actions";
 import { coverSrc } from "../lib/sources";
+import { ORIGINAL_PARODY } from "../lib/data";
+
+const sessions = (n: number) => `${n} ${n === 1 ? "session" : "sessions"}`;
 
 export function StatsView({ dataset, onTagClick }: {
   dataset: Dataset; onTagClick: (t: string) => void;
@@ -19,6 +22,9 @@ export function StatsView({ dataset, onTagClick }: {
   const [artistsShowAll, setArtistsShowAll] = useState(false);
   const [groupsDir, setGroupsDir] = useState<"desc" | "asc">("desc");
   const [groupsShowAll, setGroupsShowAll] = useState(false);
+  // A failed load used to leave "loading analysis…" on screen for good.
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -26,17 +32,37 @@ export function StatsView({ dataset, onTagClick }: {
     // local time below. Read here rather than at module scope so it is always
     // the browser's zone (this component is client-only, never prerendered).
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    getStatsAction(timeZone).then((s) => { if (!cancelled) setStats(s); }).catch(console.error);
+    getStatsAction(timeZone).then(
+      (s) => { if (!cancelled) setStats(s); },
+      (e) => { console.error("stats failed:", e); if (!cancelled) setFailed(true); },
+    );
     return () => { cancelled = true; };
-  }, []);
+  }, [attempt]);
 
   if (!stats) {
-    return <div className="p-10 text-center font-mono text-xs text-nh-text-3">loading analysis…</div>;
+    return failed ? (
+      <div role="alert" className="flex flex-col items-center gap-2.5 p-10 text-center font-mono text-xs text-nh-text-3">
+        <span>could not load the analysis</span>
+        <Button
+          variant="ghost"
+          onClick={() => { setFailed(false); setAttempt((a) => a + 1); }}
+          className="h-7 rounded-md bg-nh-pill px-2.5 font-mono text-[11px] text-nh-text-2"
+        >
+          try again
+        </Button>
+      </div>
+    ) : (
+      <div className="p-10 text-center font-mono text-xs text-nh-text-3">loading analysis…</div>
+    );
   }
 
   const topN = (counts: Record<string, number>, n: number) =>
     Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, n);
-  const topParodies = topN(dataset.parodyCounts, 6);
+  // "original" is the parody of a work that parodies nothing (lib/data.ts):
+  // it would top the list in most collections and is counted on its own.
+  const originalWorks = dataset.parodyCounts[ORIGINAL_PARODY] ?? 0;
+  const topParodies = topN(dataset.parodyCounts, 7).filter(([p]) => p !== ORIGINAL_PARODY).slice(0, 6);
+  const parodyCount = dataset.allParodies.filter((p) => p !== ORIGINAL_PARODY).length;
 
   const allTagEntries = Object.entries(dataset.tagCounts).sort((a, b) => tagsDir === "desc" ? b[1] - a[1] : a[1] - b[1]);
   const topTags = tagsShowAll ? allTagEntries : allTagEntries.slice(0, 12);
@@ -100,8 +126,14 @@ export function StatsView({ dataset, onTagClick }: {
           ))}
         </div>
         <div className="flex justify-between font-mono text-[10px] text-nh-text-3 mt-0.5">
-          <span>peak: {monthMax} sessions</span>
-          <span>{totalSessions} total sessions</span>
+          {totalSessions > 0 ? (
+            <>
+              <span>peak: {sessions(monthMax)} a month</span>
+              <span>{sessions(totalSessions)} in total</span>
+            </>
+          ) : (
+            <span>no reading sessions yet</span>
+          )}
         </div>
       </Section>
 
@@ -288,6 +320,9 @@ export function StatsView({ dataset, onTagClick }: {
       )}
 
       <Section title="top parodies">
+        {topParodies.length === 0 && (
+          <div className="font-mono text-[11px] text-nh-text-3">no parodies yet</div>
+        )}
         <div className="flex flex-wrap gap-1.5">
           {topParodies.map(([p, n]) => (
             <Badge
@@ -351,7 +386,8 @@ export function StatsView({ dataset, onTagClick }: {
       <Section title="counts">
         <div className="grid grid-cols-2 gap-2">
           <Mini label="characters" value={dataset.allCharacters.length} />
-          <Mini label="parodies" value={dataset.allParodies.length} />
+          <Mini label="parodies" value={parodyCount} />
+          <Mini label="original works" value={originalWorks} />
           <Mini label="artists" value={dataset.allArtists.length} />
           <Mini label="groups" value={dataset.allGroups.length} />
           <Mini label="tags" value={dataset.allTags.length} />

@@ -33,6 +33,7 @@ async function CollectionLoader() {
       pageSize={PAGE_SIZE}
       favoriteKeys={favoriteKeys}
       hasScraperHost={scraperReady}
+      account={{ email: user?.email ?? "", name: user?.name ?? "" }}
     />
     </>
   );

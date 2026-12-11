@@ -11,6 +11,7 @@ import type { Item } from "../lib/data";
 import type { ScrapeVia } from "../lib/scraper";
 import type { ScrapeResult } from "../lib/scrape-payload";
 import { scrapedToItem } from "../lib/mappers";
+import { readTimes } from "../lib/utils";
 import { refKey, refLabel, siteName, type TitleRef } from "../lib/sources";
 import { commitScrapedAction, findExistingTitlesAction, updateAlterNameAction } from "../app/actions";
 import { NO_SCRAPER_HOST, NO_SCRAPER_HOST_MESSAGE } from "../lib/scraper-config";
@@ -166,7 +167,7 @@ export function QuickAdd({ titleRef }: { titleRef: TitleRef }) {
       <div className="flex gap-3">
         <div className="w-28 shrink-0">
           {item ? (
-            <NhCover item={item} size="card" />
+            <NhCover item={item} size="card" label={false} />
           ) : (
             <div className="aspect-[350/500] w-full animate-pulse rounded-[var(--nh-radius-card)] bg-nh-pill" />
           )}
@@ -204,7 +205,7 @@ export function QuickAdd({ titleRef }: { titleRef: TitleRef }) {
               {phase.k === "existing" && (
                 <div className="flex items-center gap-1 font-mono text-[10px] text-nh-text-3">
                   <Database className="size-3" strokeWidth={2} />
-                  already in collection · read {item.readCount}×
+                  already in collection · {readTimes(item.readCount)}
                 </div>
               )}
               <div className="mt-0.5 flex flex-wrap gap-0.75">

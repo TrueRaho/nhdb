@@ -30,7 +30,7 @@ function deck(...hashtags: number[]) {
 
 // The card on top, by its accessible name.
 const onTop = (hashtag: number) => screen.findByRole("group", { name: new RegExp(`^title ${hashtag} —`) });
-const card = () => screen.getByRole("group", { name: /tap to open on nhentai\.net/ });
+const card = () => screen.getByRole("group", { name: /opens on nhentai\.net/ });
 const nameField = () => screen.getByLabelText(/custom name/) as HTMLInputElement;
 const trashList = () => JSON.parse(localStorage.getItem(trashKey(USER)) ?? "[]") as { hashtag: number; url?: string }[];
 // What the cover <img> asks for, relative to this origin (next/image makes it absolute).
@@ -145,7 +145,7 @@ describe("SwipeDeck", () => {
       { ...item(1), hashtag: 1_000_000_001, source: "hitomi", sourceId: "1234567", url: "https://hitomi.la/galleries/1234567.html" },
     ]);
     render(<SwipeDeck userId={USER} />);
-    const hitomiCard = await screen.findByRole("group", { name: /tap to open on hitomi\.la/ });
+    const hitomiCard = await screen.findByRole("group", { name: /opens on hitomi\.la/ });
     expect(screen.getByText(/hitomi 1234567 ·/)).toBeTruthy();
     fireEvent.pointerDown(hitomiCard, { pointerId: 1, clientX: 200, clientY: 300 });
     fireEvent.pointerUp(hitomiCard, { pointerId: 1, clientX: 201, clientY: 301 });
@@ -160,7 +160,7 @@ describe("SwipeDeck", () => {
       { ...item(1), hashtag: 1_000_000_002, source: "somesite.org", sourceId: "42", url: page },
     ]);
     render(<SwipeDeck userId={USER} />);
-    const siteCard = await screen.findByRole("group", { name: /tap to open on somesite\.org/ });
+    const siteCard = await screen.findByRole("group", { name: /opens on somesite\.org/ });
     expect(screen.getByText(/somesite 42 ·/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "open somesite 42 on somesite.org" })).toBeTruthy();
     fireEvent.pointerDown(siteCard, { pointerId: 1, clientX: 200, clientY: 300 });
@@ -302,7 +302,7 @@ describe("SwipeDeck", () => {
     rerender(view("hidden"));
     rerender(view("visible"));
     // no flash of the old session while the new draw is on its way
-    expect(screen.queryByRole("group", { name: /tap to open on nhentai/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: /opens on nhentai/ })).toBeNull();
     // a new draw, a new order — #1 sits on the deletion list now
     await waitFor(() => expect(getSwipeDeckAction).toHaveBeenCalledTimes(2));
     await onTop(3); // [2,3] shuffled with 0 -> [3,2]

@@ -363,7 +363,7 @@ function DuplicateRow({ item, onDismiss }: { item: Item; onDismiss: () => void }
   return (
     <div className="flex gap-2.5 p-2 rounded-lg bg-nh-surface-2 border border-nh-border border-dashed opacity-75">
       <div className="w-14 shrink-0">
-        <NhCover item={item} size="sm"/>
+        <NhCover item={item} size="sm" label={false} />
       </div>
       <div className="flex-1 min-w-0 flex flex-col gap-1">
         <div className="font-mono text-[9.5px] tracking-wider text-nh-text-3">{itemLabel(item)}</div>
@@ -391,7 +391,7 @@ function PreviewRow({ item, via, onDismiss }: { item: Item; via?: ScrapeJob["via
   return (
     <div className="flex gap-2.5 p-2 rounded-lg bg-nh-surface-2 border border-nh-border">
       <div className="w-14 shrink-0">
-        <NhCover item={item} size="sm"/>
+        <NhCover item={item} size="sm" label={false} />
       </div>
       <div className="flex-1 min-w-0 flex flex-col gap-1">
         <div className="flex items-center gap-1.5">

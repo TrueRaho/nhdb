@@ -137,6 +137,27 @@ describe("NhCover", () => {
     );
   });
 
+  it("loads lazily unless asked to load at once, and first when asked for high priority", () => {
+    const loading = (props: Partial<Parameters<typeof NhCover>[0]>) => {
+      const { container, unmount } = render(<NhCover item={item(HITOMI)} {...props} />);
+      const img = container.querySelector("img")!;
+      const result = [img.getAttribute("loading"), img.getAttribute("fetchpriority")];
+      unmount();
+      return result;
+    };
+    expect(loading({})).toEqual(["lazy", null]);
+    expect(loading({ eager: true })).toEqual(["eager", null]);
+    expect(loading({ eager: "high" })).toEqual(["eager", "high"]);
+  });
+
+  it("drops the id badge where the id is printed beside the cover", () => {
+    render(<NhCover item={item(HITOMI)} />);
+    expect(screen.getByText("hitomi 1234567")).toBeTruthy();
+    cleanup();
+    render(<NhCover item={item(HITOMI)} label={false} />);
+    expect(screen.queryByText("hitomi 1234567")).toBeNull();
+  });
+
   it("falls back to the procedural cover when the image fails", () => {
     const { container } = render(<NhCover item={item(HITOMI)} />);
     fireEvent.error(container.querySelector("img")!);

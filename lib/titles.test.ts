@@ -724,6 +724,21 @@ describe("collection ownership", () => {
     expect(cacheTag).toHaveBeenCalledWith("dataset:bob");
   });
 
+  it("does not treat the original works as a parody's peer group", async () => {
+    // The fixture's four titles, now tied only by a parody instead of an artist.
+    const byParody = (name: string) => [1, 2, 3, 4].map((hashtag) => ({ kind: "parody", hashtag, name }));
+    const answer = (entities: object[]) => queryRaw.mockImplementation(async (q) => {
+      const sql = q.strings.join("");
+      if (sql.includes("titlestoartists")) return entities;
+      if (sql.includes("FROM titlestotags")) return TAG_ROWS;
+      return [{ n: 100 }];
+    });
+    answer(byParody("some show"));
+    expect((await getGhostTagsFor(USER, 1)).map((g) => g.name)).toEqual(expect.arrayContaining(["y", "z"]));
+    answer(byParody("original"));
+    expect(await getGhostTagsFor(USER, 1)).toEqual([]);
+  });
+
   it.each([undefined, null, "", "   "])("rejects missing identity %s before reaching the database", async (badId) => {
     const userId = badId as string;
     const readsAndWrites = [

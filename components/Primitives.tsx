@@ -232,10 +232,18 @@ export function SegmentedToggle<T extends string | number | boolean>({
 
 const SIZE_PX = { sm: 140, card: 280, large: 360 } as const;
 
-export function NhCover({ item, size = "card", bare = false }: {
+export function NhCover({ item, size = "card", bare = false, label = true, eager = false }: {
   item: Item; size?: "card" | "large" | "sm";
   /** Art only, for thumbnails too small to hold the id badge or the procedural title. */
   bare?: boolean;
+  /** The id badge; off where the id is printed beside the cover anyway. */
+  label?: boolean;
+  /**
+   * Load at once rather than when scrolled near: the first row of the grid is
+   * on screen before lazy loading would start it. "high" also asks the browser
+   * to fetch it first, for the one or two covers that paint first.
+   */
+  eager?: boolean | "high";
 }) {
   const src = coverSrc(item.imageLink, item.url);
   // A cover the proxy could not get (gone upstream, a site that moved its CDN)
@@ -287,7 +295,8 @@ export function NhCover({ item, size = "card", bare = false }: {
           fill
           unoptimized
           sizes={`${px}px`}
-          loading="lazy"
+          loading={eager ? "eager" : "lazy"}
+          fetchPriority={eager === "high" ? "high" : undefined}
           // The wrapper's procedural gradient is the placeholder; the cover fades
           // in over it once decoded — no stored blur, generated on the fly from
           // the hashtag. The ref covers cache hits (where onLoad/onError may not
@@ -304,7 +313,7 @@ export function NhCover({ item, size = "card", bare = false }: {
         />
       )}
 
-      {!bare && (
+      {!bare && label && (
         <div
           className="absolute top-1.5 left-1.5 px-1.5 py-1 rounded-sm font-mono text-[9px] leading-none tracking-wider text-white/85 backdrop-blur-[4px]"
           style={{ background: "rgba(0,0,0,0.45)" }}

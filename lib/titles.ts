@@ -8,6 +8,7 @@ import { parseScrapePayload, type ScrapeEntity } from "./scrape-payload";
 import { relinkSql, titleUpsertSql, type LinkKind } from "./title-upsert";
 import { parseTitleRef, refLabel, titleUrl, toTitleKey, type TitleKey } from "./sources";
 import { isHashtag } from "./utils";
+import { isOriginalParody } from "./data";
 import { DELETE_BATCH } from "./swipe";
 import { consumeUsageBudget, userWriteLockSql } from "./usage-budget";
 import { COMMIT_LIMIT, READ_LIMIT, TITLE_LIMIT, UsageLimitError } from "./usage-limits";
@@ -1122,6 +1123,11 @@ export async function getGhostIndex(userId: string): Promise<GhostIndex> {
   const entityName = new Map<string, string>();
   const linksOf = new Map<number, string[]>();
   for (const r of entityRows) {
+    // "original" is the parody of works that parody nothing (lib/data.ts):
+    // they share no franchise, so they are no peer group — what they have in
+    // common is only what originals in general have, which says nothing
+    // about one title.
+    if (r.kind === "parody" && isOriginalParody(r.name)) continue;
     const key = `${r.kind}\0${r.name}`;
     const titles = entityTitles.get(key);
     if (titles) titles.push(r.hashtag);

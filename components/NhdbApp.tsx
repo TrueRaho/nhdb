@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import dynamic from "next/dynamic";
 import { ArrowUpDown } from "lucide-react";
 import type { Item } from "../lib/data";
-import { GalleryGrid, resultCount, type WidenedBy } from "./Gallery";
+import { GalleryGrid, QueryFailed, resultCount, type WidenedBy } from "./Gallery";
+import { Notice, type NoticeMessage } from "./Notice";
 import { EmptyResults } from "./EmptyResults";
 import { GalleryHeader, FilterSheet, defaultFilters, type Filters, type Dataset } from "./HeaderFilter";
 import { seedSignature } from "./RelatedTags";
@@ -28,7 +29,7 @@ import { scrapeInputOf } from "../lib/data";
 // site) — the entry point for the iOS share-sheet shortcut and the
 // bookmarklet, which is how titles arrive from a phone without retyping codes. Renders nothing; it only exists to sit *inside*
 // ScrapeJobsProvider, since NhdbApp itself is the component that mounts it.
-function DeepLinkAdd({ onOpen }: { onOpen: () => void }) {
+function DeepLinkAdd({ onOpen, onNothing }: { onOpen: () => void; onNothing: () => void }) {
   const { startScrape } = useScrapeJobs();
   const handled = useRef(false);
   useEffect(() => {
@@ -37,8 +38,8 @@ function DeepLinkAdd({ onOpen }: { onOpen: () => void }) {
     if (handled.current) return;
     handled.current = true;
 
+    if (!new URLSearchParams(window.location.search).has(ADD_PARAM)) return;
     const refs = readAddParam(window.location.search);
-    if (refs.length === 0) return;
 
     // Drop the param before scraping: leaving it in the address bar means a
     // pull-to-refresh (or a restored tab) re-queues the same batch later.
@@ -46,9 +47,15 @@ function DeepLinkAdd({ onOpen }: { onOpen: () => void }) {
     url.searchParams.delete(ADD_PARAM);
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 
+    // A shared page that was not a title (a tag page, a search) used to open
+    // the library as if nothing had been asked, the param still in the bar.
+    if (refs.length === 0) {
+      onNothing();
+      return;
+    }
     onOpen();
     void startScrape(refs.map((r) => r.url).join(" "));
-  }, [onOpen, startScrape]);
+  }, [onOpen, onNothing, startScrape]);
   return null;
 }
 
@@ -115,7 +122,7 @@ function datasetFromPayload(d: DatasetPayload): Dataset {
 }
 
 export default function NhdbApp({
-  userId, initialItems, initialTotal, dataset: datasetPayload, pageSize, favoriteKeys, hasScraperHost,
+  userId, initialItems, initialTotal, dataset: datasetPayload, pageSize, favoriteKeys, hasScraperHost, account,
 }: {
   userId: string;
   initialItems: Item[];
@@ -126,6 +133,8 @@ export default function NhdbApp({
   favoriteKeys: string[];
   /** Whether the user has a scraper host (lib/scraper-endpoints.ts), for the add screens. */
   hasScraperHost: boolean;
+  /** Who is signed in, for the avatar in the phone header. */
+  account?: { email: string; name: string };
 }) {
   const dataset = useMemo(() => datasetFromPayload(datasetPayload), [datasetPayload]);
   const totalEver = datasetPayload.total;
@@ -148,6 +157,11 @@ export default function NhdbApp({
   const [queryError, setQueryError] = useState(false);
   const queryIdRef = useRef(0);
   const viewport = useViewport();
+  const [notice, setNotice] = useState<NoticeMessage | null>(null);
+  const noticeId = useRef(0);
+  const showNotice = useCallback((tone: NoticeMessage["tone"], text: string) =>
+    setNotice({ tone, text, id: ++noticeId.current }), []);
+  const dismissNotice = useCallback(() => setNotice(null), []);
   const [favorites, setFavorites] = useState<ReadonlySet<string>>(() => new Set(favoriteKeys));
   // Stars the server has not answered yet, by key; the entry is the click's own,
   // so only the latest click on a star settles it.
@@ -169,8 +183,9 @@ export default function NhdbApp({
   }, [favoritesSig]);
 
   // The star in a title's details. Shown at once, undone if the server says no
-  // (the favourites cap, a dropped connection).
-  const onFavorite = useCallback((kind: FavoriteKind, name: string, on: boolean) => {
+  // (the favourites cap, a dropped connection) — and then the returned promise
+  // rejects with the reason, for the details to show.
+  const onFavorite = useCallback((kind: FavoriteKind, name: string, on: boolean): Promise<void> => {
     const key = favoriteKey(kind, name);
     const click = { on };
     starsInFlight.current.set(key, click);
@@ -181,12 +196,21 @@ export default function NhdbApp({
       return next;
     });
     show(on);
+    // Whether this click decided the star (a later click on it decides instead).
     const settle = (ok: boolean) => {
-      if (starsInFlight.current.get(key) !== click) return; // a later click on this star decides
+      if (starsInFlight.current.get(key) !== click) return false;
       starsInFlight.current.delete(key);
       if (!ok) show(!on);
+      return true;
     };
-    setFavoriteAction(kind, name, on).then((result) => settle(result.ok), () => settle(false));
+    return setFavoriteAction(kind, name, on).then(
+      (result) => {
+        if (settle(result.ok) && !result.ok) throw new Error(result.error);
+      },
+      () => {
+        if (settle(false)) throw new Error("Could not save the favourite. Try again.");
+      },
+    );
   }, []);
 
   // /?filter=<kind>:<name> — "N titles in your collection" on /favorites —
@@ -216,8 +240,11 @@ export default function NhdbApp({
   }, [searchInput]);
 
   const seedRef = useRef(0);
+  // The page the last query asked for, so "retry" asks for it again.
+  const lastQuery = useRef({ offset: 0, append: false });
   const runQuery = useCallback((offset: number, append: boolean, currentSearch: string, currentFilters: Filters) => {
     const id = ++queryIdRef.current;
+    lastQuery.current = { offset, append };
     setLoading(true);
     setQueryError(false);
     // Fresh seed per new random query; "load more" keeps the seed so pages don't overlap.
@@ -281,6 +308,11 @@ export default function NhdbApp({
     runQuery(items.length, true, search, filters);
   };
 
+  const onRetryQuery = () => {
+    const { offset, append } = lastQuery.current;
+    runQuery(offset, append, search, filters);
+  };
+
   const activeFilterCount = useMemo(() =>
     filters.tags.length + filters.characters.length +
     filters.parodies.length + filters.artists.length + filters.groups.length +
@@ -296,6 +328,12 @@ export default function NhdbApp({
   [filters, dataset.pageMin, dataset.pageMax]);
 
   const widened = useMemo(() => widenedTitles(items, filters), [items, filters]);
+  // The tags the query is about, lit on the cards. A stable Set while the
+  // filters are unchanged: every GalleryCard is a memo() that receives it.
+  const activeTags = useMemo<ReadonlySet<string>>(
+    () => new Set([...filters.tags, ...appliedExpansion(filters)]),
+    [filters],
+  );
 
   // Back to the whole library: the empty result's way out.
   const clearAll = useCallback(() => {
@@ -314,6 +352,16 @@ export default function NhdbApp({
   // search box re-rendered every card on the page.
   const onTagClick = useCallback((t: string) =>
     setFilters(f => f.tags.includes(t) ? f : { ...f, tags: [...f.tags, t] }), []);
+
+  // A card's tag chip is lit when the query is about it, so pressing a lit
+  // one takes it back out (a tag only the related expansion added is not in
+  // `tags`; pressing it pins it).
+  const onCardTagClick = useCallback((t: string) =>
+    setFilters(f => ({ ...f, tags: f.tags.includes(t) ? f.tags.filter(x => x !== t) : [...f.tags, t] })), []);
+
+  // The artist line on a card.
+  const onArtistClick = useCallback((name: string) =>
+    setFilters(f => f.artists.includes(name) ? f : { ...f, artists: [...f.artists, name] }), []);
 
   const onChipClick = useCallback((groupLabel: string, val: string) => {
     const map: Record<string, keyof Filters> = { tags: "tags", characters: "characters", parodies: "parodies", artists: "artists", groups: "groups" };
@@ -346,67 +394,83 @@ export default function NhdbApp({
       deletedRef.current.delete(hashtag);
       setItems(c => (c.some(x => x.hashtag === hashtag) ? c : [removed, ...c]));
       setTotal(t => t + 1);
+      showNotice("error", `Could not delete “${removed.alterName || removed.titleName}”. It is back in the list.`);
     });
   };
 
-  const onRead = () => {
-    if (!detailItem) return;
+  // onRead and onAlterName return a promise that rejects, after the rollback,
+  // with a message for the reader (DetailModal shows it).
+  const onRead = (): Promise<void> => {
+    if (!detailItem) return Promise.resolve();
     const prev = detailItem;
     const hashtag = prev.hashtag;
     const updated = { ...prev, readCount: prev.readCount + 1, lastReadAt: 0 };
     setDetailItem(updated);
     setItems(c => c.map(x => x.hashtag === hashtag ? updated : x));
-    markReadAction(hashtag).then(readCount => {
+    return markReadAction(hashtag).then(readCount => {
       // A repeat within the dedupe window records no new read. Reconcile the
       // optimistic increment with the server's count in either case.
       setDetailItem(cur => (cur && cur.hashtag === hashtag ? { ...cur, readCount } : cur));
       setItems(c => c.map(x => x.hashtag === hashtag ? { ...x, readCount } : x));
-    }).catch(err => {
+    }, err => {
       console.error("Failed to update read count:", err);
       setDetailItem(cur => (cur && cur.hashtag === hashtag ? prev : cur));
       setItems(c => c.map(x => x.hashtag === hashtag ? prev : x));
+      throw new Error("Could not record this read. Try again later.");
     });
   };
 
-  const onAlterName = (value: string) => {
-    if (!detailItem) return;
+  const onAlterName = (value: string): Promise<void> => {
+    if (!detailItem) return Promise.resolve();
     const prev = detailItem;
     const hashtag = prev.hashtag;
     const updated = { ...prev, alterName: value };
     setDetailItem(updated);
     setItems(c => c.map(x => x.hashtag === hashtag ? updated : x));
-    updateAlterNameAction(hashtag, value).catch(err => {
+    return updateAlterNameAction(hashtag, value).catch(err => {
       console.error("Failed to update alter name:", err);
       setDetailItem(cur => (cur && cur.hashtag === hashtag ? prev : cur));
       setItems(c => c.map(x => x.hashtag === hashtag ? prev : x));
+      throw new Error("Could not save the name. It is back to what it was.");
     });
   };
 
   // Re-scrape the open title from its own site and refresh it in place.
-  const onRefresh = async () => {
-    if (!detailItem) return;
+  // Resolves to the stored title (null when the result was dropped); throws
+  // a message for the reader.
+  const onRefresh = async (): Promise<Item | null> => {
+    if (!detailItem) return null;
     const hashtag = detailItem.hashtag;
     const res = await fetch("/api/scrape", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ input: scrapeInputOf(detailItem), persist: false }),
+    }).catch(() => {
+      throw new Error("could not reach the server — check the connection");
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(err.error ?? "refresh failed");
+      throw new Error(err.error || "the scraper did not answer");
     }
     const { scraped } = await res.json();
     // Deleted while the scrape was in flight — committing now would resurrect
     // the title as a fresh row with zeroed read history. Drop the result.
-    if (deletedRef.current.has(hashtag)) return;
-    const fresh = await commitScrapedAction(scraped);
+    if (deletedRef.current.has(hashtag)) return null;
+    const fresh = await commitScrapedAction(scraped).catch(() => {
+      throw new Error("could not save what was read");
+    });
     if ("error" in fresh) throw new Error(fresh.error);
     // The scrape can take a long time; only swap the modal content if it is
     // still open on the same title — never force it back open or yank a
     // different title the user has since navigated to.
     setDetailItem(cur => (cur && cur.hashtag === hashtag ? fresh : cur));
     setItems(c => c.map(x => x.hashtag === hashtag ? fresh : x));
+    return fresh;
   };
+
+  const onDeepLinkNothing = useCallback(() =>
+    showNotice("error", "That link is not a title page, so there was nothing to add."), [showNotice]);
+  const openAdd = useCallback(() => setAddOpen(true), []);
 
   const recentAdds = useMemo(() => items.filter(c => c.addedAt < 14).slice(0, 5), [items]);
 
@@ -445,7 +509,7 @@ export default function NhdbApp({
   if (viewport === "desktop") {
     return (
       <ScrapeJobsProvider userId={userId}>
-      <DeepLinkAdd onOpen={() => setAddOpen(true)} />
+      <DeepLinkAdd onOpen={openAdd} onNothing={onDeepLinkNothing} />
       <div className="min-h-screen bg-nh-bg">
         <NhdbDesktop
           items={items} total={total} totalEver={totalEver} dataset={dataset}
@@ -455,13 +519,15 @@ export default function NhdbApp({
           detailItem={detailItem} setDetailItem={setDetailItem}
           addOpen={addOpen} setAddOpen={setAddOpen}
           view={view} setView={setView}
-          onTagClick={onTagClick} onChipClick={onChipClick} onDelete={onDelete} onRead={onRead}
+          onTagClick={onTagClick} onCardTagClick={onCardTagClick} onArtistClick={onArtistClick} activeTags={activeTags}
+          onChipClick={onChipClick} onDelete={onDelete} onRead={onRead}
           onAlterName={onAlterName} onRefresh={onRefresh}
           favorites={favorites} onFavorite={onFavorite}
           recentAdds={recentAdds} density="comfortable" onAddItems={onAddItems}
-          loading={loading} onLoadMore={onLoadMore} queryError={queryError}
+          loading={loading} onLoadMore={onLoadMore} queryError={queryError} onRetryQuery={onRetryQuery}
           baseTotal={baseTotal} widened={widened} hasScraperHost={hasScraperHost} onClear={clearAll}
         />
+        <Notice notice={notice} onDismiss={dismissNotice} />
       </div>
       </ScrapeJobsProvider>
     );
@@ -469,7 +535,7 @@ export default function NhdbApp({
 
   return (
     <ScrapeJobsProvider userId={userId}>
-    <DeepLinkAdd onOpen={() => setAddOpen(true)} />
+    <DeepLinkAdd onOpen={openAdd} onNothing={onDeepLinkNothing} />
     <div className="w-full min-h-screen flex flex-col bg-nh-bg text-nh-text-1 relative overflow-hidden">
       <div className="flex-1 relative">
         <GalleryHeader
@@ -479,6 +545,7 @@ export default function NhdbApp({
           statsActive={view === "stats"}
           onOpenSettings={() => setFilterOpen(true)}
           activeFilterCount={activeFilterCount}
+          account={account}
         />
         <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-2">
           <div className="font-mono text-[10px] uppercase tracking-wider text-nh-text-3">
@@ -496,12 +563,11 @@ export default function NhdbApp({
 
         {view === "gallery" && (
           <>
-            {queryError && (
-              <div className="px-3 pb-2 font-mono text-[10px] text-[#ff6b6b]">
-                query failed — results may be stale · adjust filters to retry
-              </div>
-            )}
-            <GalleryGrid items={items} onOpen={setDetailItem} onTagClick={onTagClick} density="comfortable" widened={widened} />
+            {queryError && <QueryFailed onRetry={onRetryQuery} loading={loading} className="px-3 pb-2" />}
+            <GalleryGrid
+              items={items} onOpen={setDetailItem} onTagClick={onCardTagClick} onArtistClick={onArtistClick}
+              density="comfortable" widened={widened} activeTags={activeTags}
+            />
             {items.length < total && (
               <div className="flex justify-center pb-6">
                 <button
@@ -543,6 +609,7 @@ export default function NhdbApp({
         onFavorite={onFavorite}
       />
       <AddModal open={addOpen} onClose={() => setAddOpen(false)} recentAdds={recentAdds} onAdd={onAddItems} hasScraperHost={hasScraperHost} />
+      <Notice notice={notice} onDismiss={dismissNotice} />
     </div>
     </ScrapeJobsProvider>
   );
