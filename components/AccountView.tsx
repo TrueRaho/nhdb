@@ -5,6 +5,7 @@ import { identityPalette, seedFromString } from "@/lib/cover-art";
 import type { ScraperEndpointView } from "@/lib/scraper-endpoints";
 import { ScraperSettings } from "./ScraperSettings";
 import { ApiKeySettings } from "./ApiKeySettings";
+import { ProfileSettings } from "./ProfileSettings";
 import { SignOutButton } from "./SignOutButton";
 import { DeleteAccount } from "./DeleteAccount";
 import { EXPORT_LIMIT } from "@/lib/usage-limits";
@@ -73,6 +74,7 @@ export function AccountView({
         </div>
       </section>
 
+      <ProfileSettings initialName={name} />
       <ScraperSettings initialEndpoints={endpoints} limit={limit} secretStorageReady={secretStorageReady} />
       <ApiKeySettings initialHasKey={hasApiKey} secretStorageReady={secretStorageReady} />
       <section aria-labelledby="export-heading" className="flex flex-col gap-3 rounded-2xl border border-nh-border bg-nh-surface p-5">

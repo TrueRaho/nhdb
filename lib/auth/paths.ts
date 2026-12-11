@@ -1,6 +1,13 @@
 export const SIGN_IN_PATH = "/auth/sign-in";
 export const SIGN_UP_PATH = "/auth/sign-up";
 export const VERIFY_PATH = "/auth/verify-email";
+// One of the SDK middleware's public routes (DEFAULT_AUTH_SKIP_ROUTES), so it
+// opens signed out without an exception in proxy.ts.
+export const RESET_PATH = "/auth/forgot-password";
+/** `?sent=1` on VERIFY_PATH: sign-up has just emailed a code (no address in the URL). */
+export const VERIFY_SENT_PARAM = "sent";
+/** `?password=reset` on SIGN_IN_PATH: a reset changed the password, signing in did not follow. */
+export const PASSWORD_RESET_PARAM = "password";
 
 /**
  * Document titles of the auth screens. Distinct titles are what makes switching
@@ -11,6 +18,7 @@ export const AUTH_TITLES: Record<string, string> = {
   "sign-in": "Sign in · nhdb",
   "sign-up": "Create account · nhdb",
   "verify-email": "Verify email · nhdb",
+  "forgot-password": "Reset password · nhdb",
 };
 
 /** Only application navigations may be used as post-auth destinations. */
