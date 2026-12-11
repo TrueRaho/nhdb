@@ -35,14 +35,15 @@ export function titleUpsertSql(userId: string, s: ScrapeResult): Prisma.Sql {
         (SELECT hashtag FROM titles WHERE user_id = ${userId} AND source = ${s.source} AND source_id = ${s.source_id}),
         nextval('titles_foreign_hashtag_seq'))`;
   return Prisma.sql`
-    INSERT INTO titles (user_id, hashtag, source, source_id, url, title_name, image_link, pages, uploaded_at)
-    SELECT ${userId}, ${key}, ${s.source}, ${s.source_id}, ${s.url}, ${s.title_name}, ${s.image_link}, ${s.pages},
-            ${s.uploaded_at}::date
+    INSERT INTO titles (user_id, hashtag, source, source_id, url, title_name, full_title, image_link, pages, uploaded_at)
+    SELECT ${userId}, ${key}, ${s.source}, ${s.source_id}, ${s.url}, ${s.title_name}, ${s.full_title ?? ""},
+            ${s.image_link}, ${s.pages}, ${s.uploaded_at}::date
     WHERE EXISTS (SELECT 1 FROM titles WHERE user_id = ${userId} AND source = ${s.source} AND source_id = ${s.source_id})
        OR (SELECT COUNT(*) FROM titles WHERE user_id = ${userId}) < ${TITLE_LIMIT}
     ON CONFLICT (user_id, source, source_id) DO UPDATE SET
       url = EXCLUDED.url,
       title_name = EXCLUDED.title_name,
+      full_title = COALESCE(NULLIF(EXCLUDED.full_title, ''), titles.full_title),
       image_link = COALESCE(NULLIF(EXCLUDED.image_link, ''), titles.image_link),
       pages = COALESCE(NULLIF(EXCLUDED.pages, 0), titles.pages),
       uploaded_at = COALESCE(EXCLUDED.uploaded_at, titles.uploaded_at)

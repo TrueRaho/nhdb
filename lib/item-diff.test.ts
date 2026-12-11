@@ -30,8 +30,10 @@ describe("describeRefresh", () => {
     );
   });
 
-  it("notices a renamed title", () => {
+  it("notices a renamed title, and a full title read for the first time", () => {
     expect(describeRefresh(ITEM, { ...ITEM, titleName: "a corrected title" })).toBe("new title");
+    expect(describeRefresh(ITEM, { ...ITEM, fullTitle: "[quill hoza] a synthetic title (COMIC ExE 53)" })).toBe("full title found");
+    expect(describeRefresh({ ...ITEM, fullTitle: "[a] t" }, { ...ITEM, fullTitle: "[a] t (COMIC ExE 53)" })).toBe("new full title");
   });
 });
 

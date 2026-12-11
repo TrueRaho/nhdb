@@ -588,7 +588,7 @@ describe("scrapeTitle: the write boundary", () => {
   const reading = (over: Record<string, unknown> = {}) => ({
     kind: "gallery" as const,
     title: {
-      title_name: "Title", image_link: "", pages: 24, uploaded_at: null,
+      title_name: "Title", full_title: "", image_link: "", pages: 24, uploaded_at: null,
       tags: [], artists: [], groups: [], characters: [], parodies: [], ...over,
     },
   });
@@ -664,6 +664,8 @@ describe("scrapeTitle: nhentai's official API, then the page's data, then the br
     expect(pageCalls()).toEqual([]);
     expect(scraped).toMatchObject({
       source: "nhentai", source_id: "612904", url: GATE_URL, title_name: "Paper Lantern Uwqmte",
+      // The API's whole English title, brackets and all, beside the pretty one.
+      full_title: "(C103) [Quill Mbrt (Quill Hoza)] Paper Lantern Uwqmte (Quill Dmfa) [English]",
       pages: 31, uploaded_at: "2023-11-14", image_link: "https://t1.nhentai.net/galleries/9031577/cover.jpg",
     });
     expect(scraped.tags.map((t) => t.name)).toEqual(["full color", "glasses", "ponytail", "kimono"]);

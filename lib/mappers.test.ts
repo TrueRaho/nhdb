@@ -50,6 +50,14 @@ describe("dbTitleToItem", () => {
     expect(dbTitleToItem(row({ lastReadAt: null })).lastReadAt).toBeNull();
   });
 
+  it("carries the whole printed title", () => {
+    expect(dbTitleToItem(row({ fullTitle: "[penqech] PenXjbs (COMIC ExE 53)" })).fullTitle).toBe("[penqech] PenXjbs (COMIC ExE 53)");
+    expect(scrapedToItem({
+      source: "3hentai.net", source_id: "612345", url: "https://3hentai.net/d/612345", title_name: "T",
+      image_link: "", pages: 3, uploaded_at: null, tags: [], artists: [], groups: [], characters: [], parodies: [],
+    }).fullTitle).toBe("");
+  });
+
   it("maps a null alterName to the empty string the client expects", () => {
     expect(dbTitleToItem(row()).alterName).toBe("");
     expect(dbTitleToItem(row({ alterName: "PenEbir" })).alterName).toBe("PenEbir");

@@ -24,8 +24,9 @@ pnpm scraper        # standalone scraper HTTP server on :3333 + ngrok tunnel
 pnpm rescrape       # bulk re-scrape via the running app's /api/scrape
 ```
 
-- `pnpm rescrape` (no flags) re-scrapes only tag-less titles; `--all`, `--list`,
-  `--limit=N` are also supported. The app must be running, and it needs
+- `pnpm rescrape` (no flags) re-scrapes only tag-less titles; `--all`,
+  `--full-title` (rows with no full title yet), `--list`, `--limit=N` are also
+  supported. The app must be running, and it needs
   `NHDB_SESSION_COOKIE` (a signed-in Cookie header) plus a registered scraper
   host in production. A 429 makes it wait for `Retry-After` and retry the same
   title (`scripts/lib/retry-after.ts`), so `--all` pauses at the hourly budget.
@@ -304,8 +305,21 @@ in client-safe `lib/data.ts` — a shared convention, not site code.
 never fabricated. `Item.uploadedAt` is `number | null`; the upload-date sort puts
 nulls last.
 
+**The display name is not the whole title.** The doujin convention puts credits
+and release notes in brackets — `(C92) [Circle (Artist)] Title (COMIC ExE 53)
+[English]` — and the reader shows `title_name` without them. The printed string
+is kept in `titles.full_title` (migration `9e_full_title`; `""` when the site
+prints nothing more than the name, and on rows saved before 9e until they are
+re-scraped — `pnpm rescrape --full-title`), so a magazine issue, an event or a
+language stays searchable even though it is not a credit. The payload field is
+optional: hosts deployed before 9e never send it. Under a name it is shown as
+what it adds, the name written as "…" (`fullTitleExtras`, `lib/full-title.ts`):
+the details, the swipe card, the add list and quick add. Repeating the whole
+string doubled long titles, and clamping it cut off the end, where the parody,
+issue and language are. Under a custom name the whole string is shown.
+
 The title row follows the same rule as `total_works` (`lib/title-upsert.ts`): a
-re-scrape writes `pages`, `uploaded_at` and `image_link` as
+re-scrape writes `pages`, `uploaded_at`, `image_link` and `full_title` as
 `COALESCE(NULLIF(new, 0 / ''), current)` (the date: `COALESCE(new, current)`).
 The reader stores 0 / null / "" when a page does not show a value, and the page
 read now may show less than the one read before — Hitomi's gallery page has no
@@ -483,10 +497,22 @@ work by that artist, so a stored table would need a recompute on the write path
 that the serialized-write contract already constrains. The result is cached,
 and `queryTitles` only pays the computation when `ghostTags` is set.
 
+### Similar titles (`getSimilar`)
+
+The details' "similar" row ranks other titles by the shared tags' **rarity**,
+not their number: a tag on k of the collection's N titles weighs ln(N/k), and
+a title is listed only when what it shares weighs at least ln(N/2), as much as
+one tag carried by those two titles alone. `STRUCTURAL_TAGS` do not count.
+Counting tags made every title "similar" to one tagged only "sole female,
+sole male". The row names the rarest shared tags, so the reason is visible.
+Every title write busts `similar:<userId>`, which the weights need: they move
+with the collection's size and the tags' counts.
+
 ### Search box (`lib/search.ts`)
 
 The box forgives: a query is split into words, and a title matches when every
-word occurs somewhere in its title, custom name, artists, groups, parodies,
+word occurs somewhere in its title, full printed title, custom name, artists,
+groups, parodies,
 characters, tags or site — across fields, in any order, with case, accents,
 punctuation and spacing folded, and Meilisearch's typo rule (1 typo from 5
 letters, 2 from 9, alphabetic scripts only). Typos are tried only for a word

@@ -15,6 +15,12 @@ export type Item = {
   /** The page the title is read at, on its site. */
   url: string;
   titleName: string;
+  /**
+   * The whole printed title — event, circle, magazine issue, language — when
+   * it says more than titleName; "" otherwise (and on rows saved before it
+   * was kept, until re-scraped).
+   */
+  fullTitle?: string;
   alterName: string;
   imageLink: string;
   pages: number;

@@ -22,6 +22,11 @@ model Title {
   // after the migration ran; lib/sources.ts titleUrl covers that case.
   url         String?   @db.VarChar(1024)
   titleName   String    @map("title_name") @db.VarChar(255)
+  // The whole title as its site prints it — event, circle, magazine issue,
+  // language — when it says more than title_name; "" otherwise, and on rows
+  // saved before migration 9e until they are re-scraped. Searched, shown in
+  // the details. A re-scrape that reads "" keeps the stored one.
+  fullTitle   String    @default("") @map("full_title") @db.VarChar(1024)
   alterName   String?   @map("alter_name") @db.VarChar(255)
   imageLink   String    @map("image_link") @db.VarChar(1024)
   pages       Int

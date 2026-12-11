@@ -12,6 +12,7 @@ import type { ScrapeVia } from "../lib/scraper";
 import type { ScrapeResult } from "../lib/scrape-payload";
 import { scrapedToItem } from "../lib/mappers";
 import { readTimes } from "../lib/utils";
+import { fullTitleExtras } from "../lib/full-title";
 import { refKey, refLabel, siteName, type TitleRef } from "../lib/sources";
 import { commitScrapedAction, findExistingTitlesAction, updateAlterNameAction } from "../app/actions";
 import { NO_SCRAPER_HOST, NO_SCRAPER_HOST_MESSAGE } from "../lib/scraper-config";
@@ -167,7 +168,7 @@ export function QuickAdd({ titleRef }: { titleRef: TitleRef }) {
       <div className="flex gap-3">
         <div className="w-28 shrink-0">
           {item ? (
-            <NhCover item={item} size="card" label={false} />
+            <NhCover item={item} size="card" label={false} eager="high" />
           ) : (
             <div className="aspect-[350/500] w-full animate-pulse rounded-[var(--nh-radius-card)] bg-nh-pill" />
           )}
@@ -199,6 +200,11 @@ export function QuickAdd({ titleRef }: { titleRef: TitleRef }) {
               >
                 {item.titleName}
               </div>
+              {fullTitleExtras(item.fullTitle, item.titleName) && (
+                <div className="break-words font-mono text-[10px] leading-snug text-nh-text-3">
+                  {fullTitleExtras(item.fullTitle, item.titleName)}
+                </div>
+              )}
               <div className="font-mono text-[10px] text-nh-text-3">
                 {item.artists[0] ?? "unknown"} · {item.pages}p · {item.tags.length} tags
               </div>
@@ -229,7 +235,7 @@ export function QuickAdd({ titleRef }: { titleRef: TitleRef }) {
           htmlFor="alter-name"
           className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3"
         >
-          alternative name · optional
+          custom name · optional
         </label>
         <Input
           id="alter-name"

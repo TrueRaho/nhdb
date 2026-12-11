@@ -1065,6 +1065,20 @@ describe("readPage: the doujin title convention", () => {
     expect(r.parodies).toEqual([]);
   });
 
+  it("keeps the whole printed title, so a magazine issue is still on record", () => {
+    const printed = "(C92) [Quill Rycm (Quill Tjgk)] Some Title (COMIC ExE 53) [English]";
+    const r = gallery(page({ title: printed, rows: `<li>Tags: <a href="/tag/x/">x</a></li>` }), GALLERY);
+    expect(r.title_name).toBe("Some Title");
+    expect(r.full_title).toBe(printed);
+    expect(r.parodies).toEqual([]);
+  });
+
+  it("keeps no full title when the page prints only the name", () => {
+    const r = gallery(page({ title: "Some Title", rows: `<li>Tags: <a href="/tag/x/">x</a></li>` }), GALLERY);
+    expect(r.title_name).toBe("Some Title");
+    expect(r.full_title).toBe("");
+  });
+
   it.each(["Comic Party", "Persona 5", "Dragon Quest XI"])("still reads a franchise that looks like an issue (%s)", (parody) => {
     const r = gallery(page({ title: `[Artist] Some Title (${parody}) [English]` }), GALLERY);
     expect(names(r.parodies)).toEqual([parody.toLowerCase()]);

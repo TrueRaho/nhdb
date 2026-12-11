@@ -25,7 +25,7 @@
 
 import * as cheerio from "cheerio";
 import { contains, type CheerioAPI } from "cheerio";
-import { cleanText, ENTITY_KINDS, normalizeEntityName, type EntityKind } from "../scrape-payload";
+import { cleanText, ENTITY_KINDS, MAX_FULL_TITLE, normalizeEntityName, type EntityKind } from "../scrape-payload";
 import { galleryIdOf, isSameSite, parseWebUrl } from "../sources";
 import { absoluteUrl, clip, decodeEntities, EntityBag, isoDay, isoDayFromUnix, parseCount, prettyTitle } from "./common";
 
@@ -35,6 +35,8 @@ type Sel = ReturnType<CheerioAPI>;
 
 export interface ExtractedTitle {
   title_name: string;
+  /** The whole printed title when it says more than title_name, else "" (fullTitleOf). */
+  full_title: string;
   image_link: string;
   pages: number;
   uploaded_at: string | null;
@@ -1012,6 +1014,18 @@ const ISSUE_NUMBER = /^(?:comic\b.*\s\d{1,4}|.+\s(?:vol(?:ume)?\.?|no\.|#)\s*\d{
 // "[Pixiv] Name (8811893)" is the Pixiv user Name, whose user id follows.
 const PLATFORM = /^(?:pixiv(?: fanbox)?|fanbox|twitter|x|patreon|fantia|ci-en|skeb|booth|dlsite|fanza|gumroad|subscribestar|instagram|tumblr|deviantart|weibo|lofter|bilibili|misskey|bluesky)$/i;
 
+/**
+ * The whole title as the site prints it, when it says more than the display
+ * name: "(C92) [Circle (Artist)] Title (COMIC ExE 53) [English]". Its brackets
+ * are read for credits (fromTitleConvention) and dropped from title_name, so
+ * without this a magazine issue or an event was stored nowhere, and searching
+ * "comic exe" found nothing. "" when it is just the display name again.
+ */
+function fullTitleOf(raw: string, titleName: string): string {
+  const full = clip(cleanText(raw), MAX_FULL_TITLE);
+  return full && fold(full) !== fold(titleName) ? full : "";
+}
+
 function fromTitleConvention(raw: string): { groups: string[]; artists: string[]; parodies: string[] } {
   const out = { groups: [] as string[], artists: [] as string[], parodies: [] as string[] };
   const s = cleanText(raw).replace(/^(?:\([^()]*\)\s*)+/, "");
@@ -1311,6 +1325,7 @@ export function readData(roots: readonly unknown[], pageUrl: string): PageReadin
     kind: "gallery",
     title: {
       title_name,
+      full_title: fullTitleOf(decodeEntities(full), title_name),
       image_link: image_link.length <= 1024 ? image_link : "",
       pages: dataPages(work),
       uploaded_at: dataDay(work),
@@ -1645,10 +1660,12 @@ function read($: CheerioAPI, url: URL, decl: Declared): PageReading {
     return { kind: "none", reason: "the page has no title data (no artists, tags, page count or cover)" };
   }
 
+  const title_name = clip(prettyTitle(firstOfBilingual(tail.title, textOf($, $("title")))));
   return {
     kind: "gallery",
     title: {
-      title_name: clip(prettyTitle(firstOfBilingual(tail.title, textOf($, $("title"))))),
+      title_name,
+      full_title: fullTitleOf(rawTitle, title_name),
       image_link: image_link.length <= 1024 ? image_link : "",
       pages: pages > 0 && pages <= 100_000 ? pages : 0,
       uploaded_at,

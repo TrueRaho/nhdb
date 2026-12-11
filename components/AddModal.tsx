@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { NhCover } from "./Primitives";
 import { itemKey, itemLabel, type Item } from "../lib/data";
 import { daysAgoLabel } from "../lib/utils";
+import { fullTitleExtras } from "../lib/full-title";
 import { parseInputs, parseRefKey, refLabel, urlsIn } from "../lib/sources";
 import { useScrapeJobs, type ScrapeJob } from "./ScrapeJobsProvider";
 import { useSheetDialog } from "./useSheetDialog";
@@ -388,6 +389,7 @@ function DuplicateRow({ item, onDismiss }: { item: Item; onDismiss: () => void }
 }
 
 function PreviewRow({ item, via, onDismiss }: { item: Item; via?: ScrapeJob["via"]; onDismiss: () => void }) {
+  const extras = fullTitleExtras(item.fullTitle, item.titleName);
   return (
     <div className="flex gap-2.5 p-2 rounded-lg bg-nh-surface-2 border border-nh-border">
       <div className="w-14 shrink-0">
@@ -412,6 +414,10 @@ function PreviewRow({ item, via, onDismiss }: { item: Item; via?: ScrapeJob["via
         >
           {item.titleName}
         </div>
+        {extras && (
+          // Which chapter, magazine issue or translation this is.
+          <div className="font-mono text-[10px] leading-snug text-nh-text-3 line-clamp-2 break-words" title={extras}>{extras}</div>
+        )}
         <div className="font-mono text-[10px] text-nh-text-3">
           {item.artists[0]} · {item.pages}p · {item.tags.length} tags
         </div>

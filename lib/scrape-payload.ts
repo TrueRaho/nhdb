@@ -33,6 +33,12 @@ export interface ScrapeResult {
   /** The page the title is read at, on that site. */
   url: string;
   title_name: string;
+  /**
+   * The whole title as the site prints it — event, circle and artist, parody
+   * or magazine issue, language — when it says more than `title_name`; "" (or
+   * absent, from a host older than the field) when it does not.
+   */
+  full_title?: string;
   /** Cover address, or "" when there is none. */
   image_link: string;
   pages: number;
@@ -49,6 +55,7 @@ export const ENTITY_KINDS = ["tags", "artists", "groups", "characters", "parodie
 export type EntityKind = (typeof ENTITY_KINDS)[number];
 
 const MAX_TEXT = 255; // every name/link column is VARCHAR(255)
+export const MAX_FULL_TITLE = 1024; // titles.full_title
 const MAX_ID = 255; // titles.source_id
 const MAX_PAGES = 100_000;
 const MAX_INT4 = 2_147_483_647;
@@ -175,6 +182,10 @@ export function parseScrapePayload(raw: unknown): ScrapeResult {
     return fail(`title_name must be 1–${MAX_TEXT} characters`);
   }
 
+  if (raw.full_title !== undefined && typeof raw.full_title !== "string") return fail("full_title must be a string");
+  const full_title = typeof raw.full_title === "string" ? cleanText(raw.full_title) : "";
+  if (full_title.length > MAX_FULL_TITLE) return fail(`full_title must be at most ${MAX_FULL_TITLE} characters`);
+
   if (typeof raw.image_link !== "string") return fail("image_link must be a string");
   if (raw.image_link !== "" && (!parseWebUrl(raw.image_link) || raw.image_link.length > MAX_URL)) {
     return fail("image_link must be an http(s) address");
@@ -189,6 +200,9 @@ export function parseScrapePayload(raw: unknown): ScrapeResult {
     source_id,
     url,
     title_name,
+    // Only when there is one: older hosts never send it, and their answers
+    // keep the shape they had.
+    ...(full_title ? { full_title } : {}),
     image_link: raw.image_link,
     pages: raw.pages,
     uploaded_at: uploadDate(raw.uploaded_at),

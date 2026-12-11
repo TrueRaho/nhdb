@@ -288,6 +288,22 @@ describe.skipIf(!databaseUrl)("multi-user PostgreSQL migration", { timeout: DB_T
       expect(query("SELECT title_name FROM titles WHERE user_id = 'u' AND hashtag = 42")).toBe("updated");
     });
 
+    it("keeps the full printed title when a re-scrape reads none", () => {
+      const title: ScrapeResult = {
+        source: "nhentai", source_id: "42", url: "https://nhentai.net/g/42/", title_name: "Title",
+        image_link: "", pages: 1, uploaded_at: null, tags: [], artists: [], groups: [], characters: [], parodies: [],
+      };
+      const full = () => query("SELECT full_title FROM titles WHERE user_id = 'u' AND hashtag = 42");
+      query(withLiterals(titleUpsertSql("u", title)));
+      expect(full()).toBe("");
+      query(withLiterals(titleUpsertSql("u", { ...title, full_title: "[Circle] Title (COMIC ExE 53)" })));
+      expect(full()).toBe("[Circle] Title (COMIC ExE 53)");
+      query(withLiterals(titleUpsertSql("u", title)));
+      expect(full()).toBe("[Circle] Title (COMIC ExE 53)");
+      query(withLiterals(titleUpsertSql("u", { ...title, full_title: "[Circle] Title [English]" })));
+      expect(full()).toBe("[Circle] Title [English]");
+    });
+
     it("acquires the owner lock in a transaction and leaves legacy scrape budgets writable", () => {
       query(`BEGIN; ${withLiterals(userWriteLockSql("u"))}; COMMIT;`);
       query("INSERT INTO scrape_budget (user_id, window_at, used) VALUES ('old-app', NOW(), 1) ON CONFLICT (user_id) DO UPDATE SET used = scrape_budget.used + 1");

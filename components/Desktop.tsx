@@ -308,9 +308,9 @@ function DesktopSidebar({ filters, setFilters, dataset, activeFilterCount, match
         {/* An on/off setting, drawn as the sidebar's other on/off switches
             rather than as a full-width bar that looked like a selected segment. */}
         <div className="mt-2 flex items-center gap-1.5">
-          <span className="font-mono text-[9px] uppercase tracking-wider text-nh-text-3">no alter name</span>
+          <span className="font-mono text-[9px] uppercase tracking-wider text-nh-text-3">no custom name</span>
           <SegmentedToggle
-            label="Only titles without an alter name" value={filters.noAlter} options={ON_OFF}
+            label="Only titles without a custom name" value={filters.noAlter} options={ON_OFF}
             onChange={(noAlter) => setFilters(f => ({ ...f, noAlter }))}
           />
         </div>
