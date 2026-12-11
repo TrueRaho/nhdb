@@ -1,3 +1,4 @@
+import { unstable_rethrow } from "next/navigation";
 import { requireUserId, UnauthorizedError } from "@/lib/session";
 import { fetchCover } from "@/lib/cover-proxy";
 import { checkCoverByteBudget, consumeCoverBudget, consumeCoverRequestBudget } from "@/lib/rate-limit";
@@ -44,6 +45,10 @@ export async function GET(request: Request) {
   try {
     userId = await requireUserId();
   } catch (error) {
+    // The build prerenders GET handlers (Cache Components). It stops at the
+    // session's cookies(), whose promise then rejects: Next's signal that this
+    // route is dynamic, not a failed lookup. Hand it back untouched.
+    unstable_rethrow(error);
     if (error instanceof UnauthorizedError) return refuse(401, error.message);
     console.error("session lookup failed:", error);
     return refuse(503, "Authentication unavailable");
