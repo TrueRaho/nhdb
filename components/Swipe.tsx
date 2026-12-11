@@ -506,7 +506,11 @@ function SwipeCard({ ref, item, canKeep, canPostpone, onSwipe, onBlocked, onRefu
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     // One finger drives the card; a second one mid-drag is ignored.
     if (busy.current || drag.current || (e.pointerType === "mouse" && e.button !== 0)) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    // Capture keeps the drag ours when the finger leaves the card, but it is
+    // an extra: it throws NotFoundError for a pointer that is no longer
+    // active (released in the meantime, or a synthetic event), and that must
+    // not cost the drag itself.
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* drag without capture */ }
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, dy: 0 };
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {

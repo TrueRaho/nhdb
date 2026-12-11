@@ -364,4 +364,26 @@ describe("SwipeDeck", () => {
     await onTop(2);
     expect(trashList().map((e) => e.hashtag)).toEqual([1]);
   });
+
+  it("still drags when the browser refuses pointer capture", async () => {
+    // A browser (and jsdom from 31.1) throws NotFoundError for a pointer that
+    // is no longer active; that must not cost the swipe.
+    const proto = Element.prototype as { setPointerCapture?: (id: number) => void };
+    const original = proto.setPointerCapture;
+    proto.setPointerCapture = () => { throw new DOMException("No active pointer", "NotFoundError"); };
+    try {
+      deck(1, 2);
+      render(<SwipeDeck userId={USER} />);
+      await onTop(1);
+      const el = card();
+      fireEvent.pointerDown(el, { pointerId: 1, clientX: 200, clientY: 300 });
+      fireEvent.pointerMove(el, { pointerId: 1, clientX: 0, clientY: 300 });
+      fireEvent.pointerUp(el, { pointerId: 1, clientX: 0, clientY: 300 });
+      await onTop(2);
+      expect(trashList().map((e) => e.hashtag)).toEqual([1]);
+    } finally {
+      if (original) proto.setPointerCapture = original;
+      else delete proto.setPointerCapture;
+    }
+  });
 });

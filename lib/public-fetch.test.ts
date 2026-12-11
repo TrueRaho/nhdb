@@ -11,7 +11,10 @@ import { buildConnector } from "undici";
 import { assertPublicHostname } from "./net-address";
 import { fetchPublic } from "./public-fetch";
 
-const connectionLookup = (vi.mocked(buildConnector).mock.calls[0][0] as { lookup: LookupFunction }).lookup;
+// Read once, at import: the Agent is built when the module loads, and Vitest
+// clears mock calls before every test.
+const connectorOptions = vi.mocked(buildConnector).mock.calls[0][0];
+const connectionLookup = (connectorOptions as { lookup: LookupFunction }).lookup;
 
 function resolveConnection(hostname: string, all: boolean) {
   return new Promise<unknown>((resolve, reject) => {
@@ -60,7 +63,7 @@ describe("public fetch connection guard", () => {
   });
 
   it("uses the standard TLS connector with only lookup overridden", () => {
-    expect(vi.mocked(buildConnector).mock.calls[0][0]).toEqual({ lookup: expect.any(Function) });
+    expect(connectorOptions).toEqual({ lookup: expect.any(Function) });
   });
 
   it("limits the localhost exception to explicit dev scrapers", async () => {
