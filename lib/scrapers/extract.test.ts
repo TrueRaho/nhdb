@@ -1057,9 +1057,17 @@ describe("readPage: the page count and the date", () => {
 });
 
 describe("readPage: the doujin title convention", () => {
-  it.each(["Complete", "COMIC PenDpol 2018-05", "Part 1", "Ch. 1-3", "Censored", "8968049"])("does not invent a parody from release metadata (%s)", (note) => {
+  it.each([
+    "Complete", "COMIC PenDpol 2018-05", "Part 1", "Ch. 1-3", "Censored", "8968049",
+    "COMIC ExE 53", "COMIC Unreal Vol. 76", "Weekly Kairakuten #12", "Girls forM No. 17",
+  ])("does not invent a parody from release metadata (%s)", (note) => {
     const r = gallery(page({ title: `[Artist] Some Title (${note}) [English]` }), GALLERY);
     expect(r.parodies).toEqual([]);
+  });
+
+  it.each(["Comic Party", "Persona 5", "Dragon Quest XI"])("still reads a franchise that looks like an issue (%s)", (parody) => {
+    const r = gallery(page({ title: `[Artist] Some Title (${parody}) [English]` }), GALLERY);
+    expect(names(r.parodies)).toEqual([parody.toLowerCase()]);
   });
 
   it("names the circle, artist and parody when the page lists none of them", () => {

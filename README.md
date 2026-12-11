@@ -118,9 +118,19 @@ pnpm claim <neon-auth-user-id>
 ```
 
 The transfer is atomic and refuses to merge into a nonempty collection. Run it
-with the database credentials for the same branch, then restart the running app
-to clear any previously cached empty collection. Existing unscoped browser scrape
-queues are not imported because they do not identify their owner.
+with the database credentials for the same branch. An app that already showed
+the empty account may keep serving it from cache afterwards:
+
+- locally, restart `pnpm dev`;
+- on Vercel, restarting is not enough: the collection summary is in Vercel's
+  Runtime Cache, which no restart clears. Redeploy (fresh instances drop the
+  in-memory reads), then mark the summary stale with
+  `vercel cache invalidate --tag dataset:<neon-auth-user-id>` and reload twice
+  (the first request still answers from the stale copy). Saving or deleting a
+  title from the deployed app clears it too.
+
+Existing unscoped browser scrape queues are not imported because they do not
+identify their owner.
 
 ## Checks and deployment
 

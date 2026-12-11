@@ -3,15 +3,30 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { NO_SCRAPER_HOST } from "../lib/scraper-config";
-import { ArrowRight, Database, RotateCw, X, Zap } from "lucide-react";
+import { ArrowRight, Check, Database, RotateCw, Server, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { NhCover } from "./Primitives";
 import { itemKey, itemLabel, type Item } from "../lib/data";
-import { parseInputs, parseRefKey, refLabel } from "../lib/sources";
+import { daysAgoLabel } from "../lib/utils";
+import { parseInputs, parseRefKey, refLabel, urlsIn } from "../lib/sources";
 import { useScrapeJobs, type ScrapeJob } from "./ScrapeJobsProvider";
+import { useSheetDialog } from "./useSheetDialog";
+
+// What the browser fallback is, for people who never heard of impit.
+const FALLBACK_HINT = "The site turned the quick reader away, so a full browser read this page (slower, same result).";
+
+/**
+ * How many things in the box look like an attempt at a title — a link or a
+ * bare number — without becoming one: a listing page, a tag page, a repeat.
+ */
+function skippedCount(input: string, found: number): number {
+  const links = urlsIn(input).length;
+  const numbers = input.split(/[\s,]+/).filter((t) => /^#?\d+$/.test(t)).length;
+  return Math.max(0, links + numbers - found);
+}
 
 // A job's key is its title's `source:id`; show it the way the rest of the app
 // labels titles.
@@ -20,15 +35,20 @@ function jobLabel(job: ScrapeJob): string {
   return key ? refLabel(key) : job.input;
 }
 
-export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
+export function AddModal({ open, onClose, recentAdds, embedded, onAdd, hasScraperHost = true }: {
   open: boolean; onClose: () => void; recentAdds: Item[]; embedded?: boolean;
   onAdd?: (items: Item[]) => void;
+  /** False shows how to set one up: without a host, nothing can be scraped. */
+  hasScraperHost?: boolean;
 }) {
   const { jobs, scrapingCount, readyCount, startScrape, dismiss, retry, commitReady } = useScrapeJobs();
   const [input, setInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [adding, setAdding] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedCount, setSavedCount] = useState(0);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useSheetDialog(open && !embedded, onClose, panelRef);
 
   // Jobs live in the provider, so they survive close/reopen. Only the transient
   // commit state is local — clear it when the modal closes.
@@ -36,7 +56,7 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
     prevOpenRef.current = open;
-    if (wasOpen && !open) { setSaveError(null); setAdding(false); }
+    if (wasOpen && !open) { setSaveError(null); setAdding(false); setSavedCount(0); }
   }, [open]);
 
   if (!open) return null;
@@ -45,11 +65,13 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
   // what pressing scrape queues — the box is meant to take a whole pasted tab
   // dump, where most of the text is titles rather than ids.
   const inputs = parseInputs(input);
+  const skipped = skippedCount(input, inputs.length);
 
   const onScrape = async () => {
     if (inputs.length === 0 || submitting) return;
     setSubmitting(true);
     setSaveError(null);
+    setSavedCount(0);
     try {
       await startScrape(input);
       setInput("");
@@ -62,8 +84,10 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
     if (readyCount === 0) return;
     setAdding(true);
     setSaveError(null);
+    setSavedCount(0);
     const { saved, failedMsg } = await commitReady();
     if (saved.length > 0) onAdd?.(saved);
+    setSavedCount(saved.length);
     if (failedMsg) setSaveError(failedMsg);
     setAdding(false);
   };
@@ -80,8 +104,15 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
       }}
     >
       <div
+        ref={panelRef}
         onClick={e => e.stopPropagation()}
-        className="flex flex-col bg-nh-surface relative"
+        // The phone sheet is plain markup; the desktop one is inside a Dialog
+        // that already carries these.
+        role={embedded ? undefined : "dialog"}
+        aria-modal={embedded ? undefined : true}
+        aria-labelledby={embedded ? undefined : "add-modal-title"}
+        tabIndex={embedded ? undefined : -1}
+        className="flex flex-col bg-nh-surface relative outline-hidden"
         style={{
           borderTopLeftRadius: embedded ? 14 : 18,
           borderTopRightRadius: embedded ? 14 : 18,
@@ -98,16 +129,18 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
           </div>
         )}
         <div className="flex items-center px-4 pt-1.5 pb-3 border-b border-nh-border">
-          <div
+          <h2
+            id="add-modal-title"
             className="font-display font-bold text-[17px] text-nh-text-1 flex-1"
             style={{ letterSpacing: "-0.02em" }}
           >
             add to collection
-          </div>
+          </h2>
           <Button
             variant="ghost"
             size="icon"
             onClick={onClose}
+            aria-label="Close"
             className="size-7 rounded-md bg-nh-pill text-nh-text-2 hover:bg-nh-pill/80"
           >
             <X className="size-3.5" />
@@ -115,17 +148,24 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
         </div>
 
         <div className="flex-1 overflow-auto min-h-0 p-4">
-          <p className="mb-3 text-sm text-nh-text-2">
-            Adding titles needs your own scraper host. <Link href="/account" className="text-nh-accent underline">Set up a host in Account settings</Link>.
-          </p>
-          <div className="font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3 mb-1.5">
-            a title link from any gallery site · bare numbers are nhentai ids · paste a whole tab dump — links that are not a title are ignored
-          </div>
+          {!hasScraperHost && (
+            <div className="mb-3 flex gap-2.5 rounded-lg border border-nh-accent/30 bg-nh-accent-soft px-3 py-2.5 text-sm text-nh-text-1">
+              <Server aria-hidden className="mt-0.5 size-4 shrink-0 text-nh-accent" />
+              <p>
+                Titles are read by a scraper you run yourself, and your account has none yet.{" "}
+                <Link href="/account" prefetch={false} className="font-semibold text-nh-accent underline">Set one up on your account page</Link>.
+              </p>
+            </div>
+          )}
+          <label htmlFor="add-input" className="block font-mono text-[9.5px] uppercase tracking-widest text-nh-text-3 mb-1.5">
+            title links from any gallery site · bare numbers are nhentai ids · a whole pasted tab list works
+          </label>
           <Textarea
+            id="add-input"
             value={input}
-            onChange={e => setInput(e.target.value)}
+            onChange={e => { setInput(e.target.value); setSavedCount(0); }}
             placeholder={"177013\nhttps://hitomi.la/galleries/1234567.html\nhttps://e-hentai.org/g/899557/edd545586a/"}
-            className="min-h-20 w-full rounded-lg bg-nh-input border-nh-border px-3 py-2.5 font-mono text-xs tracking-wide text-nh-text-1 resize-y"
+            className="min-h-20 w-full rounded-lg bg-nh-input border-nh-border px-3 py-2.5 font-mono text-base md:text-xs tracking-wide text-nh-text-1 resize-y"
           />
           {saveError && (
             <Alert
@@ -137,8 +177,13 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
             </Alert>
           )}
           <div className="flex items-center gap-2 mt-2.5">
-            <div className="flex-1 font-mono text-[10px] tracking-wide text-nh-text-3">
-              {inputs.length} {inputs.length === 1 ? "id" : "ids"} detected
+            <div className="flex-1 font-mono text-[10px] tracking-wide text-nh-text-3" aria-live="polite">
+              {inputs.length} {inputs.length === 1 ? "title" : "titles"} found
+              {skipped > 0 && (
+                <span title="Links to listings, tag or search pages, and repeats, are left out">
+                  {" "}· {skipped} skipped: not a title page, or repeated
+                </span>
+              )}
               {scrapingCount > 0 && (
                 <span className="text-nh-accent"> · {scrapingCount} scraping in background</span>
               )}
@@ -182,11 +227,12 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
                 </div>
                 {fallbackCount > 0 && (
                   <div
+                    title={FALLBACK_HINT}
                     className="flex items-center gap-1.5 mb-2 font-mono text-[10px] rounded-md px-2 py-1.5"
                     style={{ background: "rgba(224,162,58,0.08)", border: "1px solid rgba(224,162,58,0.25)", color: "#e0a23a" }}
                   >
-                    <Zap className="size-3 shrink-0" strokeWidth={2.2} />
-                    {fallbackCount} of {readyCount} scraped via browser fallback — impit was blocked
+                    <Zap className="size-3 shrink-0" strokeWidth={2.2} aria-hidden />
+                    {fallbackCount} of {readyCount} needed the slower browser reader · the result is the same
                   </div>
                 )}
                 <div className="flex flex-col gap-2">
@@ -194,16 +240,6 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
                     <JobRow key={j.key} job={j} onDismiss={() => dismiss(j.key)} onRetry={() => retry(j.key)} />
                   ))}
                 </div>
-                {readyCount > 0 && (
-                  <Button
-                    onClick={onConfirmAdd}
-                    disabled={adding}
-                    className="mt-3 w-full h-10.5 rounded-lg bg-nh-accent text-[#0a0a0a] font-display font-extrabold text-[13px] gap-1.5 disabled:opacity-70 hover:bg-nh-accent/90"
-                    style={{ letterSpacing: "-0.01em" }}
-                  >
-                    {adding ? <><span className="nh-dot-pulse"/> saving…</> : `add ${readyCount} title${readyCount > 1 ? "s" : ""} to collection`}
-                  </Button>
-                )}
               </div>
             );
           })()}
@@ -215,12 +251,12 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
                 {recentAdds.map(r => (
                   <div key={itemKey(r)} className="flex items-center gap-2.5 py-2 border-b border-nh-border">
                     <div className="w-8 h-11 shrink-0 rounded-sm overflow-hidden">
-                      <NhCover item={r} size="sm"/>
+                      <NhCover item={r} size="sm" bare />
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="font-display font-semibold text-xs text-nh-text-1 truncate">{r.titleName}</div>
                       <div className="font-mono text-[10px] text-nh-text-3">
-                        {itemLabel(r)} · {r.pages}p · {r.addedAt === 0 ? "today" : `${r.addedAt}d ago`}
+                        {itemLabel(r)} · {r.pages}p · {daysAgoLabel(r.addedAt)}
                       </div>
                     </div>
                   </div>
@@ -229,6 +265,28 @@ export function AddModal({ open, onClose, recentAdds, embedded, onAdd }: {
             </div>
           )}
         </div>
+
+        {/* Pinned under the list, so a long batch does not hide its own save
+            button, and the outcome of a save shows where it was pressed. */}
+        {(readyCount > 0 || savedCount > 0) && (
+          <div className="shrink-0 border-t border-nh-border bg-nh-surface px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            {readyCount > 0 && (
+              <Button
+                onClick={onConfirmAdd}
+                disabled={adding}
+                className="w-full h-10.5 rounded-lg bg-nh-accent text-[#0a0a0a] font-display font-extrabold text-[13px] gap-1.5 disabled:opacity-70 hover:bg-nh-accent/90"
+                style={{ letterSpacing: "-0.01em" }}
+              >
+                {adding ? <><span className="nh-dot-pulse"/> saving…</> : `add ${readyCount} title${readyCount > 1 ? "s" : ""} to collection`}
+              </Button>
+            )}
+            <p role="status" className={savedCount > 0 && readyCount === 0 ? "flex items-center justify-center gap-1.5 py-1.5 font-mono text-[11px] tracking-wide text-[#5ac878]" : "sr-only"}>
+              {savedCount > 0 && (
+                <><Check aria-hidden className="size-3.5" strokeWidth={2.6} /> added {savedCount} {savedCount === 1 ? "title" : "titles"} to your library</>
+              )}
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -247,6 +305,7 @@ function DismissButton({ onClick }: { onClick: () => void }) {
     <button
       onClick={onClick}
       title="remove from list"
+      aria-label="Remove from list"
       className="size-5 shrink-0 grid place-items-center rounded-md text-nh-text-3 hover:bg-nh-pill hover:text-[#ff6b6b] transition-colors"
     >
       <X className="size-3" strokeWidth={2.4} />
@@ -287,6 +346,7 @@ function ErrorRow({ job, onDismiss, onRetry }: { job: ScrapeJob; onDismiss: () =
       <button
         onClick={onRetry}
         title="retry scrape"
+        aria-label="Retry"
         className="size-6 shrink-0 grid place-items-center rounded-md text-nh-text-2 hover:bg-nh-pill hover:text-nh-accent transition-colors"
       >
         <RotateCw className="size-3.5" strokeWidth={2.2} />
@@ -314,7 +374,7 @@ function DuplicateRow({ item, onDismiss }: { item: Item; onDismiss: () => void }
           {item.titleName}
         </div>
         <div className="font-mono text-[10px] text-nh-text-3">
-          already in collection · added {item.addedAt === 0 ? "today" : `${item.addedAt}d ago`} · scrape skipped
+          already in your library · added {daysAgoLabel(item.addedAt)} · not scraped again
         </div>
       </div>
       <div className="flex items-center px-1 text-nh-text-3">
@@ -340,9 +400,9 @@ function PreviewRow({ item, via, onDismiss }: { item: Item; via?: ScrapeJob["via
             <span
               className="inline-flex items-center gap-0.5 font-mono text-[8.5px] uppercase tracking-wider rounded-sm px-1 py-0.5"
               style={{ background: "rgba(224,162,58,0.12)", color: "#e0a23a" }}
-              title="impit was blocked — scraped via Playwright browser fallback"
+              title={FALLBACK_HINT}
             >
-              <Zap className="size-2" strokeWidth={2.4} /> fallback
+              <Zap className="size-2" strokeWidth={2.4} aria-hidden /> browser
             </span>
           )}
         </div>
@@ -371,6 +431,7 @@ function PreviewRow({ item, via, onDismiss }: { item: Item; via?: ScrapeJob["via
         <button
           onClick={onDismiss}
           title="remove from list"
+          aria-label="Remove from list"
           className="size-9 shrink-0 grid place-items-center rounded-md text-nh-text-3 hover:bg-nh-pill hover:text-[#ff6b6b] transition-colors"
         >
           <X className="size-5" strokeWidth={2.4} />

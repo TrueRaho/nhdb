@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import dynamic from "next/dynamic";
 import { ArrowUpDown } from "lucide-react";
 import type { Item } from "../lib/data";
-import { GalleryGrid } from "./Gallery";
+import { GalleryGrid, resultCount, type WidenedBy } from "./Gallery";
+import { EmptyResults } from "./EmptyResults";
 import { GalleryHeader, FilterSheet, defaultFilters, type Filters, type Dataset } from "./HeaderFilter";
 import { seedSignature } from "./RelatedTags";
 import {
@@ -64,6 +65,24 @@ function appliedExpansion(f: Filters): string[] {
     : [];
 }
 
+/**
+ * The loaded titles that do not carry the selected tags themselves: a related
+ * tag or an inferred (ghost) tag brought them in. Marked on their cards, so a
+ * widened result does not pass for an exact one.
+ */
+function widenedTitles(items: Item[], f: Filters): ReadonlyMap<number, WidenedBy> {
+  const marks = new Map<number, WidenedBy>();
+  const expansion = appliedExpansion(f);
+  if (f.tags.length === 0 || (expansion.length === 0 && !f.ghostTags)) return marks;
+  const all = f.matchModes.tags === "and";
+  for (const item of items) {
+    const own = all ? f.tags.every((t) => item.tags.includes(t)) : f.tags.some((t) => item.tags.includes(t));
+    if (own) continue;
+    marks.set(item.hashtag, expansion.some((t) => item.tags.includes(t)) ? "related" : "inferred");
+  }
+  return marks;
+}
+
 // null until mounted: the server renders neither layout, so a phone never
 // downloads the desktop chunk and there is no hydration mismatch.
 function useViewport(): "mobile" | "desktop" | null {
@@ -96,7 +115,7 @@ function datasetFromPayload(d: DatasetPayload): Dataset {
 }
 
 export default function NhdbApp({
-  userId, initialItems, initialTotal, dataset: datasetPayload, pageSize, favoriteKeys,
+  userId, initialItems, initialTotal, dataset: datasetPayload, pageSize, favoriteKeys, hasScraperHost,
 }: {
   userId: string;
   initialItems: Item[];
@@ -105,12 +124,15 @@ export default function NhdbApp({
   pageSize: number;
   /** favoriteKey strings of the user's favourite names, for the stars in a title's details. */
   favoriteKeys: string[];
+  /** Whether the user has a scraper host (lib/scraper-endpoints.ts), for the add screens. */
+  hasScraperHost: boolean;
 }) {
   const dataset = useMemo(() => datasetFromPayload(datasetPayload), [datasetPayload]);
   const totalEver = datasetPayload.total;
 
   const [items, setItems] = useState<Item[]>(initialItems);
   const [total, setTotal] = useState(initialTotal);
+  const [baseTotal, setBaseTotal] = useState<number | undefined>(undefined);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -226,6 +248,7 @@ export default function NhdbApp({
     }).then((res) => {
       if (id !== queryIdRef.current) return;
       setTotal(res.total);
+      setBaseTotal(res.baseTotal);
       // Dedup on append: optimistic add/delete (and tied server sorts) can shift
       // offsets, so a page may overlap rows we already have — duplicate
       // key={hashtag} would crash the grid.
@@ -271,6 +294,15 @@ export default function NhdbApp({
     // still widen the search box — so they count whenever they are switched on.
     (filters.ghostTags ? 1 : 0),
   [filters, dataset.pageMin, dataset.pageMax]);
+
+  const widened = useMemo(() => widenedTitles(items, filters), [items, filters]);
+
+  // Back to the whole library: the empty result's way out.
+  const clearAll = useCallback(() => {
+    setFilters(defaultFilters(datasetPayload.pageMin, datasetPayload.pageMax));
+    setSearchInput("");
+    setSearch("");
+  }, [datasetPayload.pageMin, datasetPayload.pageMax]);
 
   const openFilters = (section: string) => {
     setFilterSection(section);
@@ -428,6 +460,7 @@ export default function NhdbApp({
           favorites={favorites} onFavorite={onFavorite}
           recentAdds={recentAdds} density="comfortable" onAddItems={onAddItems}
           loading={loading} onLoadMore={onLoadMore} queryError={queryError}
+          baseTotal={baseTotal} widened={widened} hasScraperHost={hasScraperHost} onClear={clearAll}
         />
       </div>
       </ScrapeJobsProvider>
@@ -449,7 +482,7 @@ export default function NhdbApp({
         />
         <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-2">
           <div className="font-mono text-[10px] uppercase tracking-wider text-nh-text-3">
-            {total} of {totalEver} titles
+            {resultCount(total, totalEver, baseTotal)}
           </div>
           <div className="flex-1" />
           <button
@@ -468,7 +501,7 @@ export default function NhdbApp({
                 query failed — results may be stale · adjust filters to retry
               </div>
             )}
-            <GalleryGrid items={items} onOpen={setDetailItem} onTagClick={onTagClick} density="comfortable" />
+            <GalleryGrid items={items} onOpen={setDetailItem} onTagClick={onTagClick} density="comfortable" widened={widened} />
             {items.length < total && (
               <div className="flex justify-center pb-6">
                 <button
@@ -481,9 +514,10 @@ export default function NhdbApp({
               </div>
             )}
             {items.length === 0 && !loading && (
-              <div className="p-10 text-center font-mono text-xs text-nh-text-3">
-                no results · adjust filters
-              </div>
+              <EmptyResults
+                libraryEmpty={totalEver === 0} hasScraperHost={hasScraperHost}
+                onAdd={() => setAddOpen(true)} onClear={clearAll}
+              />
             )}
           </>
         )}
@@ -508,7 +542,7 @@ export default function NhdbApp({
         favorites={favorites}
         onFavorite={onFavorite}
       />
-      <AddModal open={addOpen} onClose={() => setAddOpen(false)} recentAdds={recentAdds} onAdd={onAddItems} />
+      <AddModal open={addOpen} onClose={() => setAddOpen(false)} recentAdds={recentAdds} onAdd={onAddItems} hasScraperHost={hasScraperHost} />
     </div>
     </ScrapeJobsProvider>
   );

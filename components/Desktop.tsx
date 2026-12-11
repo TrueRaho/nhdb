@@ -25,7 +25,8 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import { GalleryCard } from "./Gallery";
+import { GalleryCard, resultCount, type WidenedBy } from "./Gallery";
+import { EmptyResults } from "./EmptyResults";
 import { StatsView } from "./Stats";
 import { DetailModal } from "./DetailModal";
 import { AddModal } from "./AddModal";
@@ -45,6 +46,7 @@ export function NhdbDesktop({
   view, setView, onTagClick, onChipClick, onDelete, onRead, onAlterName, onRefresh,
   favorites, onFavorite,
   recentAdds, density, onAddItems, loading, onLoadMore, queryError,
+  baseTotal, widened, hasScraperHost, onClear,
 }: {
   items: Item[]; total: number; totalEver: number; dataset: Dataset;
   activeFilterCount: number;
@@ -65,17 +67,24 @@ export function NhdbDesktop({
   onAddItems: (items: Item[]) => void;
   loading: boolean; onLoadMore: () => void;
   queryError?: boolean;
+  baseTotal: number | undefined;
+  widened: ReadonlyMap<number, WidenedBy>;
+  hasScraperHost: boolean;
+  onClear: () => void;
 }) {
   return (
     <div className="w-full min-h-screen flex flex-col bg-nh-bg text-nh-text-1">
       <DesktopHeader search={search} setSearch={setSearch} onAdd={() => setAddOpen(true)} view={view} setView={setView} />
 
       <div className="flex flex-1 min-h-0">
-        <DesktopSidebar
-          filters={filters} setFilters={setFilters}
-          dataset={dataset} activeFilterCount={activeFilterCount}
-          matchingCount={total} totalCount={totalEver}
-        />
+        {/* The analysis covers the whole collection; the filters do not apply to it. */}
+        {view === "gallery" && (
+          <DesktopSidebar
+            filters={filters} setFilters={setFilters}
+            dataset={dataset} activeFilterCount={activeFilterCount}
+            matchingCount={total} totalCount={totalEver}
+          />
+        )}
         <div
           role="tabpanel" id="nhdb-view" aria-labelledby={`nhdb-view-tab-${view}`}
           className="flex-1 overflow-auto px-7 pt-5 pb-16 min-w-0"
@@ -84,7 +93,8 @@ export function NhdbDesktop({
             <DesktopGallery items={items} total={total} totalCount={totalEver}
               filters={filters} onOpen={setDetailItem} onTagClick={onTagClick}
               density={density} loading={loading} onLoadMore={onLoadMore}
-              queryError={queryError} />
+              queryError={queryError} baseTotal={baseTotal} widened={widened}
+              empty={<EmptyResults libraryEmpty={totalEver === 0} hasScraperHost={hasScraperHost} onAdd={() => setAddOpen(true)} onClear={onClear} />} />
           )}
           {view === "stats" && <StatsView dataset={dataset} onTagClick={onTagClick} />}
         </div>
@@ -124,7 +134,7 @@ export function NhdbDesktop({
         >
           <DialogTitle className="sr-only">Add titles</DialogTitle>
           <DialogDescription className="sr-only">Add new titles to your collection.</DialogDescription>
-          <AddModal open onClose={() => setAddOpen(false)} recentAdds={recentAdds} embedded onAdd={onAddItems} />
+          <AddModal open onClose={() => setAddOpen(false)} recentAdds={recentAdds} embedded onAdd={onAddItems} hasScraperHost={hasScraperHost} />
         </DialogContent>
       </Dialog>
     </div>
@@ -186,12 +196,16 @@ function DesktopHeader({ search, setSearch, onAdd, view, setView }: {
         <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-nh-text-3 pointer-events-none" />
         <Input
           ref={searchRef}
+          type="search"
           value={search}
           onChange={e => setSearch(e.target.value)}
-          placeholder="search title, artist, tag, hashtag…"
-          className="h-8.5 rounded-lg bg-nh-input border-nh-border pl-8 pr-12 font-mono text-xs tracking-wide text-nh-text-1 placeholder:text-nh-text-3"
+          onKeyDown={e => { if (e.key === "Escape") setSearch(""); }}
+          aria-label="Search the library"
+          aria-keyshortcuts="Meta+K Control+K"
+          placeholder="search title, artist, tag, link…"
+          className="h-8.5 rounded-lg bg-nh-input border-nh-border pl-8 pr-12 font-mono text-xs tracking-wide text-nh-text-1 placeholder:text-nh-text-3 [&::-webkit-search-cancel-button]:hidden"
         />
-        <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[9.5px] text-nh-text-3 px-1.5 py-0.5 rounded-sm bg-nh-pill border border-nh-border">⌘K</kbd>
+        <kbd aria-hidden className="absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[9.5px] text-nh-text-3 px-1.5 py-0.5 rounded-sm bg-nh-pill border border-nh-border">⌘K</kbd>
       </div>
 
       {/* Favourite artists, tags… with their pages on any site (/favorites). */}
@@ -295,7 +309,7 @@ function DesktopSidebar({ filters, setFilters, dataset, activeFilterCount, match
         </div>
       </SidebarGroup>
 
-      <SidebarGroup title={`tags · ${filters.tags.length}`} open={openSection.tags} onToggle={() => tog("tags")}>
+      <SidebarGroup title={counted("tags", filters.tags.length)} open={openSection.tags} onToggle={() => tog("tags")}>
         <SidebarMulti noun="tags" options={dataset.allTags} counts={dataset.tagCounts} selected={filters.tags} onToggle={v => toggle("tags", v)} placeholder="search tags…" defaultLimit={10} mode={filters.matchModes.tags} onModeChange={m => setMode("tags", m)}
           related={<>
             <RelatedTags filters={filters} setFilters={setFilters} />
@@ -303,19 +317,19 @@ function DesktopSidebar({ filters, setFilters, dataset, activeFilterCount, match
           </>} />
       </SidebarGroup>
 
-      <SidebarGroup title={`artists · ${filters.artists.length}`} open={openSection.artists} onToggle={() => tog("artists")}>
+      <SidebarGroup title={counted("artists", filters.artists.length)} open={openSection.artists} onToggle={() => tog("artists")}>
         <SidebarMulti noun="artists" options={dataset.allArtists} counts={dataset.artistCounts} selected={filters.artists} onToggle={v => toggle("artists", v)} placeholder="search artists…" defaultLimit={8} mode={filters.matchModes.artists} onModeChange={m => setMode("artists", m)} />
       </SidebarGroup>
 
-      <SidebarGroup title={`groups · ${filters.groups.length}`} open={openSection.groups} onToggle={() => tog("groups")}>
+      <SidebarGroup title={counted("groups", filters.groups.length)} open={openSection.groups} onToggle={() => tog("groups")}>
         <SidebarMulti noun="groups" options={dataset.allGroups} counts={dataset.groupCounts} selected={filters.groups} onToggle={v => toggle("groups", v)} placeholder="search groups…" defaultLimit={8} mode={filters.matchModes.groups} onModeChange={m => setMode("groups", m)} />
       </SidebarGroup>
 
-      <SidebarGroup title={`characters · ${filters.characters.length}`} open={openSection.characters} onToggle={() => tog("characters")}>
+      <SidebarGroup title={counted("characters", filters.characters.length)} open={openSection.characters} onToggle={() => tog("characters")}>
         <SidebarMulti noun="characters" options={dataset.allCharacters} counts={dataset.charCounts} selected={filters.characters} onToggle={v => toggle("characters", v)} placeholder="search characters…" defaultLimit={8} mode={filters.matchModes.characters} onModeChange={m => setMode("characters", m)} />
       </SidebarGroup>
 
-      <SidebarGroup title={`parodies · ${filters.parodies.length}`} open={openSection.parodies} onToggle={() => tog("parodies")}>
+      <SidebarGroup title={counted("parodies", filters.parodies.length)} open={openSection.parodies} onToggle={() => tog("parodies")}>
         <SidebarMulti noun="parodies" options={dataset.allParodies} counts={dataset.parodyCounts} selected={filters.parodies} onToggle={v => toggle("parodies", v)} placeholder="search parodies…" defaultLimit={8} mode={filters.matchModes.parodies} onModeChange={m => setMode("parodies", m)} />
       </SidebarGroup>
 
@@ -350,6 +364,11 @@ function DesktopSidebar({ filters, setFilters, dataset, activeFilterCount, match
       </SidebarGroup>
     </div>
   );
+}
+
+/** "tags · 2" with a selection, plain "tags" without: "tags · 0" read like an empty list. */
+function counted(name: string, selected: number): string {
+  return selected > 0 ? `${name} · ${selected}` : name;
 }
 
 function SidebarGroup({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
@@ -492,12 +511,15 @@ function SortControl({ filters, setFilters }: { filters: Filters; setFilters: Re
   );
 }
 
-function DesktopGallery({ items, total, totalCount, filters, onOpen, onTagClick, density, loading, onLoadMore, queryError }: {
+function DesktopGallery({ items, total, totalCount, filters, onOpen, onTagClick, density, loading, onLoadMore, queryError, baseTotal, widened, empty }: {
   items: Item[]; total: number; totalCount: number; filters: Filters;
   onOpen: (i: Item) => void; onTagClick: (t: string) => void;
   density: "comfortable" | "compact";
   loading: boolean; onLoadMore: () => void;
   queryError?: boolean;
+  baseTotal: number | undefined;
+  widened: ReadonlyMap<number, WidenedBy>;
+  empty: React.ReactNode;
 }) {
   const cols = density === "compact" ? "grid-cols-6" : "grid-cols-5";
   return (
@@ -510,7 +532,7 @@ function DesktopGallery({ items, total, totalCount, filters, onOpen, onTagClick,
           library
         </h1>
         <span className="font-mono text-[11px] tracking-wide text-nh-text-3">
-          {total} of {totalCount} · sort {filters.sortField.replace(/-/g, " ")} · {filters.sortDir}
+          {resultCount(total, totalCount, baseTotal)} · sort {filters.sortField.replace(/-/g, " ")} · {filters.sortDir}
         </span>
       </div>
       {queryError && (
@@ -520,7 +542,7 @@ function DesktopGallery({ items, total, totalCount, filters, onOpen, onTagClick,
       )}
       <div className={`grid ${cols} gap-3.5`}>
         {items.map(item => (
-          <GalleryCard key={item.hashtag} item={item} onOpen={onOpen} onTagClick={onTagClick} density="comfortable" />
+          <GalleryCard key={item.hashtag} item={item} onOpen={onOpen} onTagClick={onTagClick} density="comfortable" widenedBy={widened.get(item.hashtag)} />
         ))}
       </div>
       {items.length < total && (
@@ -534,9 +556,7 @@ function DesktopGallery({ items, total, totalCount, filters, onOpen, onTagClick,
           </button>
         </div>
       )}
-      {items.length === 0 && !loading && (
-        <div className="py-16 text-center font-mono text-xs text-nh-text-3">no results · adjust filters</div>
-      )}
+      {items.length === 0 && !loading && empty}
     </>
   );
 }

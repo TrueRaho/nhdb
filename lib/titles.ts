@@ -12,6 +12,7 @@ import { DELETE_BATCH } from "./swipe";
 import { consumeUsageBudget, userWriteLockSql } from "./usage-budget";
 import { COMMIT_LIMIT, READ_LIMIT, TITLE_LIMIT, UsageLimitError } from "./usage-limits";
 import { markReadSql } from "./read-log";
+import { buildSearchIndex, searchTitles, type SearchIndex } from "./search";
 
 // Session identity is resolved by callers outside cached scopes. Fail closed if
 // a missing identity reaches this boundary: Prisma omits undefined filters.
@@ -196,11 +197,35 @@ export type QueryParams = {
 };
 
 /**
+ * What the search box looks up exactly rather than by words: a gallery link or
+ * `source:id` (that title and nothing else), or a number (an nhentai key, or
+ * any site's id). Null for ordinary text.
+ */
+function exactSearch(q: string): Prisma.TitleWhereInput[] | null {
+  if (/^\d+$/.test(q)) {
+    // Only match hashtag when the digit string fits INT4 — a longer number
+    // would overflow the column type and make Prisma reject the whole query.
+    // A number is also another site's id ("1234567" on Hitomi; an E-Hentai gid
+    // is the part before the token).
+    const clauses: Prisma.TitleWhereInput[] = [{ sourceId: q }, { sourceId: { startsWith: `${q}/` } }];
+    if (q.length <= 9) clauses.unshift({ hashtag: parseInt(q, 10) });
+    return clauses;
+  }
+  // A pasted gallery link or `source:id` finds its title.
+  const ref = parseTitleRef(q);
+  return ref ? [{ source: ref.source, sourceId: ref.id }] : null;
+}
+
+/**
  * @param ghostByTag the ghost index's tag→hashtags map, or undefined when the
  * caller did not ask for ghost tags. Passed in rather than fetched here because
  * buildWhere is synchronous and the index is a cached async read.
+ * @param searchHits the titles lib/search.ts matched the search text to, or
+ * null when it was not searched by words (no text, a link, only punctuation).
  */
-function buildWhere(userId: string, p: QueryParams, ghostByTag?: Record<string, number[]>): Prisma.TitleWhereInput {
+function buildWhere(
+  userId: string, p: QueryParams, ghostByTag?: Record<string, number[]>, searchHits: number[] | null = null,
+): Prisma.TitleWhereInput {
   const where: Prisma.TitleWhereInput = { userId };
   const and: Prisma.TitleWhereInput[] = [];
 
@@ -275,38 +300,15 @@ function buildWhere(userId: string, p: QueryParams, ghostByTag?: Record<string, 
   if (p.read === "read") and.push({ readCount: { gt: 0 } });
   if (p.noAlter) and.push({ OR: [{ alterName: null }, { alterName: "" }] });
 
-  if (p.search && p.search.trim()) {
-    const q = p.search.trim();
-    const orClauses: Prisma.TitleWhereInput[] = [
-      { titleName: { contains: q, mode: "insensitive" } },
-      { alterName: { contains: q, mode: "insensitive" } },
-      { artists: { some: { artist: { artistName: { contains: q, mode: "insensitive" } } } } },
-      { tags: { some: { tag: { tagName: { contains: q, mode: "insensitive" } } } } },
-    ];
-    // Only match hashtag when the digit string fits INT4 — a longer number
-    // would overflow the column type and make Prisma reject the whole query.
-    // A number is also another site's id ("1234567" on Hitomi; an E-Hentai gid
-    // is the part before the token).
-    if (/^\d+$/.test(q)) {
-      if (q.length <= 9) orClauses.push({ hashtag: parseInt(q, 10) });
-      orClauses.push({ sourceId: q }, { sourceId: { startsWith: `${q}/` } });
-    } else {
-      // A pasted gallery link or `source:id` finds its title.
-      const ref = parseTitleRef(q);
-      if (ref) orClauses.push({ source: ref.source, sourceId: ref.id });
-    }
-    // Ghosts reach the search box too — typing a tag name is the first thing
-    // anyone does when a title has gone missing, and that is exactly the case
-    // ghost tags exist for. Scanning tag names per query is inexpensive.
-    if (ghostByTag) {
-      const needle = q.toLowerCase();
-      const hits = new Set<number>();
-      for (const [name, hashtags] of Object.entries(ghostByTag)) {
-        if (name.toLowerCase().includes(needle)) for (const h of hashtags) hits.add(h);
-      }
-      if (hits.size) orClauses.push({ hashtag: { in: [...hits] } });
-    }
-    and.push({ OR: orClauses });
+  const q = p.search?.trim();
+  if (q) {
+    // A number is searched both ways: as an id and as words ("2019", "c95").
+    // Ghost tags reach the words through lib/search.ts — typing a tag name is
+    // the first thing anyone does when a title has gone missing, and that is
+    // exactly the case ghost tags exist for.
+    const clauses = [...(exactSearch(q) ?? [])];
+    if (searchHits) clauses.push({ hashtag: { in: searchHits } });
+    if (clauses.length) and.push({ OR: clauses });
   }
 
   if (and.length) where.AND = and;
@@ -338,6 +340,12 @@ function buildOrderBy(field: SortField, dir: "asc" | "desc"): Prisma.TitleOrderB
 export type QueryResult = {
   items: TitleWithRelations[];
   total: number;
+  /**
+   * How many titles match without the widening (related tags, ghost tags) —
+   * present only while something widens, so the UI can say how many titles
+   * the widening actually added rather than how many tags it added.
+   */
+  baseTotal?: number;
 };
 
 // mulberry32-style integer mix — stable shuffle key for (hashtag, seed).
@@ -359,7 +367,23 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
   // Only pay for the index when the query actually asks for ghosts; it is a
   // cached read, so the cost is a cache lookup on every query after the first.
   const ghostByTag = p.ghostTags ? (await getGhostIndex(userId)).byTag : undefined;
-  const where = buildWhere(userId, p, ghostByTag);
+  // Words are searched in app code over a cached index (lib/search.ts); the
+  // database gets the matching keys. A link or `source:id` is not words.
+  const q = p.search?.trim();
+  const byWords = q && (/^\d+$/.test(q) || !parseTitleRef(q));
+  const searchIndex = byWords ? await getSearchIndex(userId) : null;
+  const searchHits = searchIndex ? searchTitles(searchIndex, q!, ghostByTag) : null;
+  const where = buildWhere(userId, p, ghostByTag, searchHits);
+  // Started before the main count, which the tests read as the last one.
+  const widens = (p.tags?.length && p.tagsExpanded?.length) || (ghostByTag && (p.tags?.length || q));
+  const baseTotal = widens
+    ? prisma.title.count({
+        where: buildWhere(
+          userId, { ...p, tagsExpanded: undefined, ghostTags: undefined }, undefined,
+          searchIndex ? searchTitles(searchIndex, q!) : null,
+        ),
+      })
+    : Promise.resolve(undefined);
   const sortField = p.sortField ?? "added-at";
   const sortDir = p.sortDir ?? "desc";
 
@@ -400,14 +424,14 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
         .map((r) => r.hashtag);
     }
     const page = ordered.slice(offset, offset + limit);
-    if (page.length === 0) return { items: [], total: matching.length };
+    if (page.length === 0) return { items: [], total: matching.length, baseTotal: await baseTotal };
     const items = await prisma.title.findMany({
       where: { userId, hashtag: { in: page } },
       include: titleInclude,
     });
     const order = new Map(page.map((h, i) => [h, i]));
     items.sort((a, b) => (order.get(a.hashtag) ?? 0) - (order.get(b.hashtag) ?? 0));
-    return { items, total: matching.length };
+    return { items, total: matching.length, baseTotal: await baseTotal };
   }
 
   const [items, total] = await Promise.all([
@@ -420,7 +444,40 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
     }),
     prisma.title.count({ where }),
   ]);
-  return { items, total };
+  return { items, total, baseTotal: await baseTotal };
+}
+
+/**
+ * Every title's searchable text — title, custom name, site and entity names —
+ * as the word index lib/search.ts scans. A collection is capped at 5000
+ * titles, so it is a few MB at most and stays in memory ("use cache", not
+ * remote: it would spend the Runtime Cache's write units after every commit).
+ *
+ * Cached under `titles-list` rather than a tag of its own: every write that can
+ * change a title's text — commit, delete, rename — already busts that tag, so
+ * there is no new call site to forget. markRead busts it too, which only means
+ * the next search rebuilds the index with one query.
+ */
+export async function getSearchIndex(userId: string): Promise<SearchIndex> {
+  "use cache";
+  assertUserId(userId);
+  cacheTag(titlesListTag(userId));
+  cacheLife("max");
+
+  const names = (join: string, table: string, id: string, column: string) => Prisma.raw(`(
+    SELECT string_agg(e.${column}, ' ') FROM ${join} x JOIN ${table} e USING (user_id, ${id})
+    WHERE x.user_id = t.user_id AND x.hashtag = t.hashtag)`);
+  const rows = await prisma.$queryRaw<{ hashtag: number; search_text: string | null }[]>(Prisma.sql`
+    SELECT t.hashtag, concat_ws(' ', t.title_name, t.alter_name, t.source,
+      ${names("titlestoartists", "artists", "id_artist", "artist_name")},
+      ${names("titlestogroups", "groups", "id_group", "group_name")},
+      ${names("titlestoparodies", "parodies", "id_parodie", "parodie_name")},
+      ${names("titlestocharacters", "characters", "id_character", "character_name")},
+      ${names("titlestotags", "tags", "id_tag", "tag_name")}
+    ) AS search_text
+    FROM titles t WHERE t.user_id = ${userId}
+  `);
+  return buildSearchIndex(rows.map((r) => ({ hashtag: r.hashtag, text: r.search_text ?? "" })));
 }
 
 /**

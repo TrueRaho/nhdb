@@ -100,8 +100,11 @@ queues use `nhdb.scrapeJobs.v3:<userId>` (keyed by `source:id`) and reset when
 accounts change.
 
 Migration 6 parks legacy rows under `nhdb:unclaimed`; `pnpm claim <auth-user-id>`
-transfers them atomically into an empty account. Restart the app after claiming
-so any cached empty reads expire. See README for environment/setup steps.
+transfers them atomically into an empty account. Restarting the app clears the
+in-memory reads only: `getDataset` is `"use cache: remote"`, so a deployment
+that cached the empty account keeps it until `dataset:<userId>` is invalidated
+(`vercel cache invalidate --tag …`, or any title save/delete made on that
+deployment — a write from local dev busts only the local cache). See README.
 
 Sign-up is open, so `/api/scrape` charges a per-user budget
 (`lib/rate-limit.ts`, migration 7) before it spends real resources — the user's
@@ -469,7 +472,30 @@ work by that artist, so a stored table would need a recompute on the write path
 that the serialized-write contract already constrains. The result is cached,
 and `queryTitles` only pays the computation when `ghostTags` is set.
 
-### Entity naming rules (migrations `5_split_aliases_and_normalize_links`, `9a`)
+### Search box (`lib/search.ts`)
+
+The box forgives: a query is split into words, and a title matches when every
+word occurs somewhere in its title, custom name, artists, groups, parodies,
+characters, tags or site — across fields, in any order, with case, accents,
+punctuation and spacing folded, and Meilisearch's typo rule (1 typo from 5
+letters, 2 from 9, alphabetic scripts only). Typos are tried only for a word
+with **no** exact hit anywhere in the collection, so a correct word never drags
+in look-alikes. Ghost tag names, when ghosts are on, count as the title's text.
+
+It is matched in app code over an index (`getSearchIndex`: one SQL query that
+concatenates each title's text), not by a search engine or pg_trgm: a
+collection is capped at 5000 titles, so its vocabulary fits in memory, and
+neither alternative splits words across fields without more machinery (the
+reasoning is the header of `lib/search.ts`). The index is cached under
+`titles-list`, which every title write already busts. `buildWhere` gets the
+matching hashtags as `{hashtag: {in}}`; a query that is a number or a gallery
+link still goes to the exact id/link match (`exactSearch`) instead.
+
+When related or ghost tags widen a query, `queryTitles` also counts the
+unwidened query (`baseTotal`), so the UI can say how many results the widening
+added and mark those cards.
+
+ (migrations `5_split_aliases_and_normalize_links`, `9a`)
 
 nhentai keeps every alias of one entity on a single tag page, separated by
 `" | "` — `akane | crimson`, `pokemon | pocket monsters`. **All five
@@ -731,6 +757,10 @@ first making the triggers delta-based.
   cross-tab session watch (`components/SessionWatch.tsx`) with
   `dynamic(..., { ssr: false })`, and `SignOutButton` imports the client on
   click. A static `import { authClient }` in anything `/` renders brings it back.
+- The phone sheets (title details, add) are plain markup, not base-ui
+  `Dialog`s; `useSheetDialog` gives them what a dialog has — focus moves in,
+  Tab is trapped, Esc closes, focus returns. An input whose Esc means "cancel
+  this edit" calls `preventDefault()` so the sheet stays open.
 - `onTagClick`/`onChipClick` in `NhdbApp` are `useCallback`s because every
   `GalleryCard` (a `memo`) receives one; an inline function re-renders the whole
   grid on each keystroke in the search box.

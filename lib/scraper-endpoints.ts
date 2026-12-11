@@ -156,3 +156,13 @@ export async function resolveScraperTargets(userId: string): Promise<ScraperTarg
   }
   return targets;
 }
+
+/**
+ * Whether adding titles can work at all. Shown, not enforced — the scrape route
+ * still answers 409 without a host. Outside production it always can, like
+ * /api/scrape: with no saved host it uses the env vars, or scrapes in-process.
+ */
+export async function hasScraperHost(userId: string): Promise<boolean> {
+  if (process.env.NODE_ENV !== "production") return true;
+  return (await prisma.scraperEndpoint.count({ where: { userId } })) > 0;
+}

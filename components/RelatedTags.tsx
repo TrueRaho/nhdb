@@ -112,7 +112,8 @@ export function RelatedTags({ filters, setFilters }: {
         />
         {loading && <span className="font-mono text-[9px] text-nh-text-3">…</span>}
         {applied.length > 0 && (
-          <span className="font-mono text-[9px] text-nh-text-3">+{applied.length} · widens</span>
+          // Tags, not titles: how many titles they add is in the result count.
+          <span className="font-mono text-[9px] text-nh-text-3">+{applied.length} {applied.length === 1 ? "tag" : "tags"}</span>
         )}
       </div>
 

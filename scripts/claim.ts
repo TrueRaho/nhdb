@@ -23,6 +23,12 @@ async function main() {
     return;
   }
   console.log(`Claimed ${updates[0].rowCount} titles (${total} rows) for ${args[0]}.`);
+  // The deployed app may have cached the empty account; a restart does not
+  // reach Vercel's Runtime Cache (README, "Existing collection").
+  console.log(
+    "If a deployed app already showed this account empty, redeploy it and run\n" +
+    `  vercel cache invalidate --tag dataset:${args[0]}`,
+  );
 }
 
 main().catch((error: unknown) => {

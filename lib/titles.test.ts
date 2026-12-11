@@ -77,6 +77,13 @@ const TAG_ROWS = [
   { hashtag: 4, name: "x", total: 4 }, { hashtag: 4, name: "y", total: 3 }, { hashtag: 4, name: "z", total: 3 },
 ];
 const ENTITY_ROWS = [1, 2, 3, 4].map((hashtag) => ({ kind: "artist", hashtag, name: "solo artist" }));
+// The same collection as the search index reads it (getSearchIndex).
+const SEARCH_ROWS = [
+  { hashtag: 1, search_text: "First Story nhentai solo artist x" },
+  { hashtag: 2, search_text: "Second Story nhentai solo artist x y z" },
+  { hashtag: 3, search_text: "Third Tale nhentai solo artist x y z" },
+  { hashtag: 4, search_text: "Fourth Tale Renamed nhentai solo artist x y z" },
+];
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -85,6 +92,7 @@ beforeEach(() => {
   // three reads through Promise.all, so the order is not ours to rely on.
   queryRaw.mockImplementation(async (q) => {
     const text = (q.strings ?? []).join(" ");
+    if (text.includes("search_text")) return SEARCH_ROWS;
     if (text.includes("UPDATE titles SET read_count")) return [{ read_count: 1 }];
     if (text.includes("INSERT INTO usage_budget")) return [{ used: BigInt(1) }];
     if (text.includes("titlestoartists")) return ENTITY_ROWS;
@@ -178,6 +186,26 @@ describe("queryTitles — related-tag expansion", () => {
   });
 });
 
+describe("queryTitles — how much the widening adds", () => {
+  it("counts the unwidened match too, only while something widens", async () => {
+    count.mockResolvedValueOnce(3).mockResolvedValueOnce(5);
+    const widened = await queryTitles(USER, { tags: ["x"], tagsExpanded: ["y"] });
+    expect(count).toHaveBeenCalledTimes(2);
+    expect(count.mock.calls[0][0]).toEqual({ where: { userId: USER, AND: [tag({ in: ["x"] })] } });
+    expect(widened).toMatchObject({ baseTotal: 3, total: 5 });
+
+    count.mockClear();
+    const plain = await queryTitles(USER, { tags: ["x"] });
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(plain.baseTotal).toBeUndefined();
+  });
+
+  it("leaves ghosts out of the unwidened search too", async () => {
+    await queryTitles(USER, { search: "z", ghostTags: true });
+    expect(count.mock.calls[0][0]).toEqual({ where: { userId: USER, AND: [{ OR: [{ hashtag: { in: [2, 3, 4] } }] }] } });
+  });
+});
+
 describe("queryTitles — ghost tags", () => {
   const ghostOf = (hashtags: number[]) => ({ hashtag: { in: hashtags } });
 
@@ -226,13 +254,46 @@ describe("queryTitles — ghost tags", () => {
   });
 
   it("reaches the search box, so a thinly-tagged title still turns up", async () => {
-    const where = await whereFor({ search: "y", ghostTags: true }) as { AND: [{ OR: unknown[] }] };
-    expect(where.AND[0].OR).toContainEqual(ghostOf([1]));
+    // #1 carries no `z`; its ghost does.
+    const where = await whereFor({ search: "z", ghostTags: true }) as { AND: [{ OR: [{ hashtag: { in: number[] } }] }] };
+    expect(where.AND[0].OR[0].hashtag.in.sort()).toEqual([1, 2, 3, 4]);
+    const without = await whereFor({ search: "z" }) as { AND: [{ OR: [{ hashtag: { in: number[] } }] }] };
+    expect(without.AND[0].OR[0].hashtag.in.sort()).toEqual([2, 3, 4]);
   });
 
-  it("leaves search alone when no tag name matches the query", async () => {
-    const where = await whereFor({ search: "nothing-like-this", ghostTags: true }) as { AND: [{ OR: unknown[] }] };
-    expect(where.AND[0].OR.some(c => JSON.stringify(c).includes("hashtag"))).toBe(false);
+  it("adds nothing to search when no tag name matches the query", async () => {
+    expect(await whereFor({ search: "nothing-like-this", ghostTags: true }))
+      .toEqual({ AND: [{ OR: [{ hashtag: { in: [] } }] }] });
+  });
+});
+
+describe("search by words", () => {
+  const searchQueries = () => queryRaw.mock.calls.filter(([q]) => q.strings.join("").includes("search_text"));
+
+  it("matches every word, in any field, through the index", async () => {
+    expect(await whereFor({ search: "tale renamed" })).toEqual({ AND: [{ OR: [{ hashtag: { in: [4] } }] }] });
+    expect(await whereFor({ search: "STORY,  solo" })).toEqual({ AND: [{ OR: [{ hashtag: { in: [1, 2] } }] }] });
+  });
+
+  it("forgives a typo in a word that matches nothing as typed", async () => {
+    expect(await whereFor({ search: "secnod" })).toEqual({ AND: [{ OR: [{ hashtag: { in: [2] } }] }] });
+  });
+
+  it("reads the index scoped to the owner", async () => {
+    await whereFor({ search: "story" });
+    expect(searchQueries().at(-1)![0].values).toContain(USER);
+  });
+
+  it("searches a number as an id and as a word, and a link only as a link", async () => {
+    expect((await whereFor({ search: "42" }) as { AND: [{ OR: unknown[] }] }).AND[0].OR).toContainEqual({ hashtag: { in: [] } });
+    queryRaw.mockClear();
+    const link = await whereFor({ search: "https://nhentai.net/g/177013/" }) as { AND: [{ OR: unknown[] }] };
+    expect(link.AND[0].OR).toEqual([{ source: "nhentai", sourceId: "177013" }]);
+    expect(searchQueries()).toHaveLength(0);
+  });
+
+  it("does not filter on a query with no words", async () => {
+    expect(await whereFor({ search: " ?! " })).toEqual({});
   });
 });
 
@@ -249,7 +310,7 @@ describe("search across sites", () => {
 
   it("never sends a number too large for the key column", async () => {
     const or = await orOf("12345678901");
-    expect(or.some((c) => "hashtag" in (c as object))).toBe(false);
+    expect(or.some((c) => typeof (c as { hashtag?: unknown }).hashtag === "number")).toBe(false);
     expect(or).toContainEqual({ sourceId: "12345678901" });
   });
 
