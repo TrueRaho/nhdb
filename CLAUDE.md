@@ -39,6 +39,18 @@ pnpm rescrape       # bulk re-scrape via the running app's /api/scrape
   (see `components/ScrapeJobsProvider.test.tsx`, which covers the scrape pool).
   `.github/workflows/ci.yml` runs lint + typecheck + test on every PR; it needs
   no secrets, because `prisma generate` never connects.
+- **DB-backed tests** (`prisma/migration.test.ts`) skip unless
+  `NHDB_TEST_DATABASE_URL` is set. Point it at a Neon **schema-only** branch
+  named `tests`, database `nhdb_test` (the test's guard accepts nothing else in
+  the cloud); every test builds and drops its own `nhdb_test_*` schema. No
+  Docker needed: `psql` comes from Homebrew's `libpq`, which is keg-only, so put
+  `/opt/homebrew/opt/libpq/bin` on `PATH` (or pass it as `PG_BIN_DIR`). Read the connection string into a
+  shell variable and never print it — and never `ps` with arguments while the
+  test runs, since psql gets it on its command line. A branch inherits its
+  parent's role passwords.
+- **Testing the UI like a user**: sign up a dedicated account through the real
+  sign-up form, and keep its credentials in a gitignored `.env.*` file, never in
+  the repo. Drive it with Playwright (headless shell from `playwright install`).
 
 ## Non-obvious gotchas
 

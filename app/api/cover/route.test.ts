@@ -100,6 +100,18 @@ describe("GET /api/cover", () => {
     expect(fetchCover).not.toHaveBeenCalled();
   });
 
+  it("hands the build's prerender stop back to Next instead of logging a failed lookup", async () => {
+    // What cookies() rejects with once the build stops prerendering this GET.
+    const stop = Object.assign(new Error("During prerendering, `cookies()` rejects when the prerender is complete."), {
+      digest: "HANGING_PROMISE_REJECTION",
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(requireUserId).mockRejectedValue(stop);
+    await expect(get()).rejects.toBe(stop);
+    expect(log).not.toHaveBeenCalled();
+    expect(fetchCover).not.toHaveBeenCalled();
+  });
+
   it("says why a cover could not be served, and does not cache the failure", async () => {
     vi.mocked(fetchCover).mockResolvedValue({ ok: false, status: 502, reason: "upstream answered 403" });
     const res = await get();

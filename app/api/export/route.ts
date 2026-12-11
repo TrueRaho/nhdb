@@ -1,3 +1,4 @@
+import { unstable_rethrow } from "next/navigation";
 import { requireUserId, UnauthorizedError } from "../../../lib/session";
 import { prisma } from "../../../lib/db";
 import { exportCollection } from "../../../lib/collection-export";
@@ -16,6 +17,9 @@ export async function GET() {
       },
     });
   } catch (error) {
+    // The build's prerender of this GET stops at the session's cookies(); that
+    // rejection is Next's, not ours to answer with a 503 (see /api/cover).
+    unstable_rethrow(error);
     if (error instanceof UnauthorizedError) return Response.json({ error: error.message }, { status: 401, headers });
     if (error instanceof UsageLimitError) return Response.json({ error: error.message }, {
       status: 429, headers: { ...headers, "Retry-After": String(error.retryAfterSeconds) },

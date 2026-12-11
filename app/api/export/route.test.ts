@@ -118,6 +118,14 @@ describe("collection export GET", () => {
     expect(db.$queryRaw).not.toHaveBeenCalled();
     expect(db.title.aggregate).not.toHaveBeenCalled();
   });
+  it("hands the build's prerender stop back to Next instead of answering 503", async () => {
+    const stop = Object.assign(new Error("During prerendering, `cookies()` rejects when the prerender is complete."), {
+      digest: "HANGING_PROMISE_REJECTION",
+    });
+    vi.mocked(requireUserId).mockRejectedValue(stop);
+    await expect(GET()).rejects.toBe(stop);
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
   it("returns 429 and Retry-After before creating any stream or reading collection data", async () => {
     vi.mocked(db.$queryRaw).mockResolvedValueOnce([]).mockResolvedValueOnce([{ reset_in: 123 }]);
     const response = await GET();
