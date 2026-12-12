@@ -383,6 +383,8 @@ export interface SeriesDecisions {
   series?: Iterable<readonly [number, number]>;
   /** "Not a series" / "not part of this series": never joined by the names. */
   notSeries?: Iterable<readonly [number, number]>;
+  /** Places the user moved parts to (series_positions): a series' order where it has one. */
+  order?: ReadonlyMap<number, number>;
 }
 
 export interface SeriesSuggestion {
@@ -408,8 +410,12 @@ const compareKeys = (x: readonly number[], y: readonly number[]) => {
  * Parts in reading order: by the part words each name carries beyond those
  * every part shares ("Kaze no Oka" is 1, "… 2" is 2, Zenpen before Kouhen,
  * months in their order, "After" last), then by upload date, then by hashtag.
+ * Where the user moved parts (`order`), those keep the places they were given
+ * (placeOrdered).
  */
-export function orderParts<T extends WorkCandidate>(parts: readonly T[], prepared?: ReadonlyMap<number, PreparedName>): T[] {
+export function orderParts<T extends WorkCandidate>(
+  parts: readonly T[], prepared?: ReadonlyMap<number, PreparedName>, order?: ReadonlyMap<number, number>,
+): T[] {
   const volumes = parts.map((t) => (prepared?.get(t.hashtag) ?? prepareName(t)).volume);
   // Part words every part carries ("ni" the particle, a shared "2" in the stem) order nothing.
   const common = new Map<string, number>();
@@ -428,9 +434,37 @@ export function orderParts<T extends WorkCandidate>(parts: readonly T[], prepare
     return { t, key: key.length ? key : [1] };
   });
   const uploaded = (t: T) => t.uploadedAt ?? Number.POSITIVE_INFINITY;
-  return keyed
+  const auto = keyed
     .sort((x, y) => compareKeys(x.key, y.key) || (uploaded(x.t) - uploaded(y.t) || 0) || x.t.hashtag - y.t.hashtag)
     .map((k) => k.t);
+  return order ? placeOrdered(auto, order) : auto;
+}
+
+/**
+ * The automatic order with the user's places applied. Parts the user placed
+ * come in the order of their stored positions; a part without one (it joined
+ * after the order was set) goes right after the placed part that precedes it
+ * in the automatic order — where the names would put it among them — or first
+ * when none does.
+ */
+export function placeOrdered<T extends { hashtag: number }>(auto: readonly T[], order: ReadonlyMap<number, number>): T[] {
+  if (!auto.some((t) => order.has(t.hashtag))) return [...auto];
+  const rank = new Map(auto.map((t, i) => [t.hashtag, i]));
+  const placed = auto.filter((t) => order.has(t.hashtag))
+    .sort((x, y) => order.get(x.hashtag)! - order.get(y.hashtag)! || rank.get(x.hashtag)! - rank.get(y.hashtag)!);
+  const leading: T[] = [];
+  const after = new Map<number, T[]>();
+  let anchor: number | null = null;
+  for (const t of auto) {
+    if (order.has(t.hashtag)) { anchor = t.hashtag; continue; }
+    if (anchor === null) leading.push(t);
+    else {
+      const list = after.get(anchor);
+      if (list) list.push(t);
+      else after.set(anchor, [t]);
+    }
+  }
+  return [...leading, ...placed.flatMap((t) => [t, ...(after.get(t.hashtag) ?? [])])];
 }
 
 /**
@@ -455,7 +489,7 @@ export function findSeries(titles: readonly WorkCandidate[], decisions: SeriesDe
   for (const [a, b] of decisions.series ?? []) {
     if (byHashtag.has(a) && byHashtag.has(b) && !notSeries.has(pairKey(a, b))) strict.union(a, b);
   }
-  const inOrder = (hs: readonly number[]) => orderParts(hs.map((h) => byHashtag.get(h)!), prepared).map((t) => t.hashtag);
+  const inOrder = (hs: readonly number[]) => orderParts(hs.map((h) => byHashtag.get(h)!), prepared, decisions.order).map((t) => t.hashtag);
   const series = strict.groups().map(inOrder).sort((x, y) => Math.min(...x) - Math.min(...y));
 
   // A suggestion joins what the strict rule left apart: titles, or whole series.

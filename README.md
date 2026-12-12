@@ -174,8 +174,10 @@ Parts of one series — titles of one artist or group whose names differ only by
 part number or a part word — are shown in the gallery as one card, which opens at
 the first part you have not read; the title's details list every part. Turn this
 off under the status filters ("series: every part"). Titles that are only alike
-are asked about on the same page as duplicates, and a title can be taken out of
-its series from its details.
+are asked about on the same page as duplicates. From a title's details you can
+take it out of its series, add another title to its series, or make a series of
+your own with any title; a part can be moved earlier or later, and the order you
+give is kept until you go back to the automatic one.
 
 New accounts have no scraper hosts. Register your own under `/account` before
 adding titles; production returns a setup error until a host is available. The

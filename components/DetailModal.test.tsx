@@ -5,8 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../app/actions", () => ({
   getSimilarAction: vi.fn(async () => []),
   getTitleAction: vi.fn(async () => null),
-  getSeriesAction: vi.fn(async () => []),
+  getSeriesAction: vi.fn(async () => ({ parts: [], customOrder: false })),
   leaveSeriesAction: vi.fn(async () => ({ ok: true })),
+  joinSeriesAction: vi.fn(async () => ({ ok: true })),
+  moveSeriesPartAction: vi.fn(async () => ({ ok: true })),
+  resetSeriesOrderAction: vi.fn(async () => ({ ok: true })),
+  queryTitlesAction: vi.fn(async () => ({ items: [], total: 0 })),
 }));
 vi.mock("./GhostTags", () => ({ GhostTagChips: () => null }));
 import { DetailModal } from "./DetailModal";

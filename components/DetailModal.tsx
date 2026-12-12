@@ -284,7 +284,7 @@ function DetailModalInner({
         </div>
 
         <SeriesStrip
-          item={item} onOpen={onOpen} onLeft={onSeriesChange}
+          key={item.hashtag} item={item} onOpen={onOpen} onChange={onSeriesChange}
           onError={(text) => setStatus({ tone: "error", text })}
         />
 

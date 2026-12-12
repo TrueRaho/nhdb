@@ -40,14 +40,15 @@ model Title {
   // migration 3_avg_tag_value. Null when the title has no tags.
   avgTagValue Float?    @map("avg_tag_value")
 
-  artists    TitleArtist[]
-  groups     TitleGroup[]
-  characters TitleCharacter[]
-  parodies   TitleParody[]
-  tags       TitleTag[]
-  readLogs   ReadLog[]
-  pairsAsA   TitlePair[] @relation("pairA")
-  pairsAsB   TitlePair[] @relation("pairB")
+  artists        TitleArtist[]
+  groups         TitleGroup[]
+  characters     TitleCharacter[]
+  parodies       TitleParody[]
+  tags           TitleTag[]
+  readLogs       ReadLog[]
+  pairsAsA       TitlePair[]      @relation("pairA")
+  pairsAsB       TitlePair[]      @relation("pairB")
+  seriesPosition SeriesPosition?
 
   @@id([userId, hashtag])
   @@unique([userId, source, sourceId])
@@ -290,4 +291,17 @@ model TitlePair {
   @@id([userId, a, b, verdict])
   @@index([userId, b])
   @@map("title_pairs")
+}
+
+// Where the user moved a part of its series (migration 9g_series_positions):
+// its place among the parts of the series it is in now, 0 first.
+model SeriesPosition {
+  userId    String   @map("user_id") @db.VarChar(64)
+  hashtag   Int
+  position  Int
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz()
+  title     Title    @relation(fields: [userId, hashtag], references: [userId, hashtag], onDelete: Cascade, onUpdate: NoAction, map: "series_positions_title_fkey")
+
+  @@id([userId, hashtag])
+  @@map("series_positions")
 }

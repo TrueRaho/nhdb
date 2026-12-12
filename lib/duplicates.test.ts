@@ -20,7 +20,7 @@ vi.mock("./mappers", () => ({
   galleryItems: (rows: { hashtag: number }[], series: Record<number, unknown> = {}) =>
     rows.map((t) => ({ hashtag: t.hashtag, item: true, ...(series[t.hashtag] ? { series: series[t.hashtag] } : {}) })),
 }));
-const { seriesIndex } = vi.hoisted(() => ({ seriesIndex: { current: { series: [] as number[][], of: {} as Record<number, number>, suggestions: [] as { members: number[]; links: [number, number][] }[] } } }));
+const { seriesIndex } = vi.hoisted(() => ({ seriesIndex: { current: { series: [] as number[][], of: {} as Record<number, number>, suggestions: [] as { members: number[]; links: [number, number][] }[], ordered: [] as number[] } } }));
 vi.mock("./series", () => ({ getSeriesIndex: vi.fn(async () => seriesIndex.current) }));
 
 import {
@@ -154,14 +154,14 @@ describe("getSeriesSuggestionGroups", () => {
   it("reads the suggested titles in reading order, marking those already in a series", async () => {
     seriesIndex.current = {
       series: [[30, 10]], of: { 30: 0, 10: 0 },
-      suggestions: [{ members: [30, 10, 20], links: [[10, 20]] }],
+      suggestions: [{ members: [30, 10, 20], links: [[10, 20]] }], ordered: [],
     };
     expect(await getSeriesSuggestionGroups("user-a")).toEqual([[
       { hashtag: 30, item: true, series: { size: 2 } },
       { hashtag: 10, item: true, series: { size: 2 } },
       { hashtag: 20, item: true },
     ]]);
-    seriesIndex.current = { series: [], of: {}, suggestions: [] };
+    seriesIndex.current = { series: [], of: {}, suggestions: [], ordered: [] };
     getTitlesByHashtags.mockClear();
     expect(await getSeriesSuggestionGroups("user-a")).toEqual([]);
     expect(getTitlesByHashtags).not.toHaveBeenCalled();

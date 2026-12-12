@@ -43,7 +43,7 @@ vi.mock("next/cache", () => ({ cacheTag: vi.fn(), cacheLife: vi.fn() }));
 // The series index has its own tests (lib/title-relation, lib/series-fold);
 // here it is whatever a test sets, and no series by default.
 const { seriesIndex } = vi.hoisted(() => ({
-  seriesIndex: { current: { series: [] as number[][], of: {} as Record<number, number>, suggestions: [] } },
+  seriesIndex: { current: { series: [] as number[][], of: {} as Record<number, number>, suggestions: [], ordered: [] as number[] } },
 }));
 vi.mock("./series", () => ({ getSeriesIndex: vi.fn(async () => seriesIndex.current) }));
 
@@ -435,13 +435,13 @@ describe("scrape payload validation", () => {
 describe("queryTitles — series", () => {
   // Series 0 is read in the order 3, 1, 2 (the names decide that, not the
   // hashtags); 9 is a title of its own.
-  const SERIES = { series: [[3, 1, 2]], of: { 3: 0, 1: 0, 2: 0 }, suggestions: [] };
+  const SERIES = { series: [[3, 1, 2]], of: { 3: 0, 1: 0, 2: 0 }, suggestions: [], ordered: [] as number[] };
   const keyRows = (rows: [number, number][]) => rows.map(([hashtag, readCount]) => ({ hashtag, readCount }));
   const pageRows = ({ where }: { where?: unknown }) =>
     ((where as { hashtag: { in: number[] } }).hashtag.in).map((hashtag) => ({ hashtag }));
 
   beforeEach(() => { seriesIndex.current = SERIES; });
-  afterEach(() => { seriesIndex.current = { series: [], of: {}, suggestions: [] }; });
+  afterEach(() => { seriesIndex.current = { series: [], of: {}, suggestions: [], ordered: [] }; });
 
   it("folds a series into one card where its best-placed part is, opening at the first unread part", async () => {
     // Newest first: 1, 9, 2, 3. Part 3 (first in the series) is read, so the
@@ -488,11 +488,19 @@ describe("queryTitles — series", () => {
 
   it("reads a title's parts in reading order, and none for a title on its own", async () => {
     findMany.mockResolvedValueOnce([{ hashtag: 1 }, { hashtag: 2 }, { hashtag: 3 }]);
-    expect((await getSeriesParts(USER, 2)).map((t) => t.hashtag)).toEqual([3, 1, 2]);
+    const found = await getSeriesParts(USER, 2);
+    expect(found.parts.map((t) => t.hashtag)).toEqual([3, 1, 2]);
+    expect(found.customOrder).toBe(false);
     expect(findMany.mock.calls[0][0]).toMatchObject({ where: { userId: USER, hashtag: { in: [3, 1, 2] } } });
     findMany.mockClear();
-    expect(await getSeriesParts(USER, 9)).toEqual([]);
+    expect(await getSeriesParts(USER, 9)).toEqual({ parts: [], customOrder: false });
     expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it("says when the user set the series' order", async () => {
+    seriesIndex.current = { ...SERIES, ordered: [0] };
+    findMany.mockResolvedValueOnce([{ hashtag: 1 }, { hashtag: 2 }, { hashtag: 3 }]);
+    expect((await getSeriesParts(USER, 1)).customOrder).toBe(true);
   });
 });
 

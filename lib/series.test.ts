@@ -9,13 +9,24 @@ const { db } = vi.hoisted(() => ({
     $queryRaw: vi.fn<(q: RawQuery) => Promise<unknown[]>>(async () => []),
     $executeRaw: vi.fn<(q: RawQuery) => Promise<number>>(async () => 1),
     titlePair: { findMany: vi.fn<(args: unknown) => Promise<Answer[]>>(async () => []) },
-    title: { findFirst: vi.fn<(args: unknown) => Promise<{ hashtag: number } | null>>(async () => null) },
+    title: {
+      findFirst: vi.fn<(args: unknown) => Promise<{ hashtag: number } | null>>(async () => null),
+      count: vi.fn<(args: unknown) => Promise<number>>(async () => 2),
+    },
+    seriesPosition: {
+      findMany: vi.fn<(args: unknown) => Promise<{ hashtag: number; position: number }[]>>(async () => []),
+      deleteMany: vi.fn<(args: unknown) => Promise<{ count: number }>>(async () => ({ count: 0 })),
+    },
+    $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
   },
 }));
 vi.mock("./db", () => ({ prisma: db }));
 
 import { cacheTag } from "next/cache";
-import { SeriesError, confirmSeries, countSeriesParts, getSeriesIndex, leaveSeries, rejectSeries } from "./series";
+import {
+  MAX_SERIES_PARTS, SeriesError, confirmSeries, countSeriesParts, getSeriesIndex, joinSeries, leaveSeries, moveSeriesPart,
+  rejectSeries, resetSeriesOrder,
+} from "./series";
 import type { ScrapeResult } from "./scrape-payload";
 
 const row = (hashtag: number, title_name: string, artists = ["kumo"]) =>
@@ -33,6 +44,8 @@ beforeEach(() => {
   db.$queryRaw.mockResolvedValue(COLLECTION);
   db.titlePair.findMany.mockResolvedValue([]);
   db.title.findFirst.mockResolvedValue(null);
+  db.title.count.mockResolvedValue(2);
+  db.seriesPosition.findMany.mockResolvedValue([]);
 });
 
 describe("getSeriesIndex", () => {
@@ -52,6 +65,16 @@ describe("getSeriesIndex", () => {
       { a: 10, b: 40, verdict: "series" }, { a: 20, b: 40, verdict: "not_series" },
     ]);
     expect((await getSeriesIndex("user-a")).series).toEqual([[10, 40, 20, 30]]);
+  });
+
+  it("orders a series by the places the user gave its parts, and says which series have them", async () => {
+    db.seriesPosition.findMany.mockResolvedValue([{ hashtag: 30, position: 0 }, { hashtag: 10, position: 1 }, { hashtag: 20, position: 2 }]);
+    const index = await getSeriesIndex("user-a");
+    expect(index.series).toEqual([[30, 10, 20]]);
+    expect(index.ordered).toEqual([0]);
+    expect(db.seriesPosition.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: "user-a" } }));
+    db.seriesPosition.findMany.mockResolvedValue([]);
+    expect((await getSeriesIndex("user-a")).ordered).toEqual([]);
   });
 });
 
@@ -77,9 +100,80 @@ describe("answers", () => {
   it("takes a title out of its series for good", async () => {
     expect(await leaveSeries("user-a", 20)).toEqual([10, 30]);
     expect(stored()).toEqual([["user-a", 10, 20, "not_series", "user-a", 20, 30, "not_series"]]);
+    // Its place meant something only among these parts.
+    expect(db.seriesPosition.deleteMany).toHaveBeenCalledExactlyOnceWith({ where: { userId: "user-a", hashtag: 20 } });
+    expect(db.$transaction).toHaveBeenCalledOnce();
     await expect(leaveSeries("user-a", 50)).rejects.toBeInstanceOf(SeriesError);
     await expect(leaveSeries("user-a", "20")).rejects.toBeInstanceOf(SeriesError);
     expect(db.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("joinSeries", () => {
+  const stored = () => db.$executeRaw.mock.calls.map(([q]) => q.values);
+
+  it("adds a title to the series of the title picked, as an answer with every part", async () => {
+    expect(await joinSeries("user-a", 50, 20)).toEqual([10, 20, 30, 50]);
+    expect(stored()).toEqual([["user-a", 10, 50, "series", "user-a", 20, 50, "series", "user-a", 30, 50, "series"]]);
+    // It goes where its name puts it until it is moved.
+    expect(db.seriesPosition.deleteMany).toHaveBeenCalledExactlyOnceWith({ where: { userId: "user-a", hashtag: 50 } });
+    expect(db.$transaction).toHaveBeenCalledOnce();
+    expect(db.title.count).toHaveBeenCalledWith({ where: { userId: "user-a", hashtag: { in: [50, 20] } } });
+  });
+
+  it("starts a series of two when the title picked is in none", async () => {
+    expect(await joinSeries("user-a", 50, 40)).toEqual([40, 50]);
+    expect(stored()).toEqual([["user-a", 40, 50, "series"]]);
+  });
+
+  it("takes a title out of the series it was in before it joins another", async () => {
+    // 10 leaves 10-20-30 for 40 alone.
+    expect(await joinSeries("user-a", 10, 40)).toEqual([40, 10]);
+    expect(stored()).toEqual([
+      ["user-a", 10, 20, "not_series", "user-a", 10, 30, "not_series"],
+      ["user-a", 10, 40, "series"],
+    ]);
+  });
+
+  it("refuses the same title, one already in that series, a title not in the library, or a series too long", async () => {
+    await expect(joinSeries("user-a", 20, 20)).rejects.toBeInstanceOf(SeriesError);
+    await expect(joinSeries("user-a", 20, 30)).rejects.toThrow("already one series");
+    await expect(joinSeries("user-a", "50", 20)).rejects.toBeInstanceOf(SeriesError);
+    db.title.count.mockResolvedValueOnce(1);
+    await expect(joinSeries("user-a", 99, 20)).rejects.toThrow("no longer in your library");
+    const many = Array.from({ length: MAX_SERIES_PARTS }, (_, i) => row(1000 + i, `Kaze no Oka ${i + 1}`));
+    db.$queryRaw.mockResolvedValueOnce([...many, row(50, "Tsuki no Niwa")]);
+    await expect(joinSeries("user-a", 50, 1000)).rejects.toThrow(`at most ${MAX_SERIES_PARTS}`);
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe("moveSeriesPart and resetSeriesOrder", () => {
+  const stored = () => db.$executeRaw.mock.calls.map(([q]) => q.values);
+
+  it("moves a part one place and stores the place of every part", async () => {
+    expect(await moveSeriesPart("user-a", 20, -1)).toEqual([20, 10, 30]);
+    expect(stored()).toEqual([["user-a", 20, 0, "user-a", 10, 1, "user-a", 30, 2]]);
+    expect(await moveSeriesPart("user-a", 20, 1)).toEqual([10, 30, 20]);
+  });
+
+  it("moves from the order the user set", async () => {
+    db.seriesPosition.findMany.mockResolvedValue([{ hashtag: 30, position: 0 }, { hashtag: 10, position: 1 }, { hashtag: 20, position: 2 }]);
+    expect(await moveSeriesPart("user-a", 10, -1)).toEqual([10, 30, 20]);
+  });
+
+  it("refuses a move past either end, a title in no series, or a bad direction", async () => {
+    await expect(moveSeriesPart("user-a", 10, -1)).rejects.toThrow("already first");
+    await expect(moveSeriesPart("user-a", 30, 1)).rejects.toThrow("already last");
+    await expect(moveSeriesPart("user-a", 40, 1)).rejects.toThrow("no longer part of a series");
+    await expect(moveSeriesPart("user-a", 20, 2)).rejects.toBeInstanceOf(SeriesError);
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("forgets the places of every part of the series", async () => {
+    await resetSeriesOrder("user-a", 30);
+    expect(db.seriesPosition.deleteMany).toHaveBeenCalledExactlyOnceWith({ where: { userId: "user-a", hashtag: { in: [10, 20, 30] } } });
+    await expect(resetSeriesOrder("user-a", 40)).rejects.toBeInstanceOf(SeriesError);
   });
 });
 
