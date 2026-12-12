@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allPairs, pairVerdictSql } from "./title-pairs";
+import { allPairs, pairVerdictSql, seriesPositionsSql } from "./title-pairs";
 
 const text = (q: { strings: readonly string[] }) => q.strings.join("?").replace(/\s+/g, " ");
 
@@ -29,5 +29,21 @@ describe("pairVerdictSql", () => {
   it("refuses an empty answer and a missing user", () => {
     expect(() => pairVerdictSql("u", [], "series")).toThrow();
     expect(() => pairVerdictSql("", [[1, 2]], "series")).toThrow();
+  });
+});
+
+describe("seriesPositionsSql", () => {
+  it("gives every part its place, 0 first, overwriting the old ones", () => {
+    const q = seriesPositionsSql("u", [30, 10, 20]);
+    expect(text(q)).toMatch(
+      /INSERT INTO series_positions \(user_id, hashtag, position\) VALUES \(\?, \?, \?\),\(\?, \?, \?\),\(\?, \?, \?\) ON CONFLICT \(user_id, hashtag\) DO UPDATE SET position = EXCLUDED.position, updated_at = NOW\(\)/,
+    );
+    expect(q.values).toEqual(["u", 30, 0, "u", 10, 1, "u", 20, 2]);
+  });
+
+  it("refuses no parts, a part twice and a missing user", () => {
+    expect(() => seriesPositionsSql("u", [])).toThrow();
+    expect(() => seriesPositionsSql("u", [1, 1])).toThrow();
+    expect(() => seriesPositionsSql("", [1, 2])).toThrow();
   });
 });

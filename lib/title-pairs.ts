@@ -1,4 +1,5 @@
-// The user's answers about pairs of titles (migration 9f_title_pairs), as
+// The user's answers about pairs of titles (migration 9f_title_pairs) and the
+// places they gave parts of a series (9g_series_positions), as
 // connection-free statements shared by lib/duplicates.ts, lib/series.ts and
 // the DB-backed tests (prisma/migration.test.ts).
 import { Prisma } from "./generated/prisma/client";
@@ -38,4 +39,17 @@ export function pairVerdictSql(userId: string, pairs: readonly (readonly [number
     : Prisma.sql`ON CONFLICT (user_id, a, b) WHERE verdict <> 'distinct'
                  DO UPDATE SET verdict = EXCLUDED.verdict, created_at = NOW()`;
   return Prisma.sql`INSERT INTO title_pairs (user_id, a, b, verdict) VALUES ${Prisma.join(rows)} ${onConflict}`;
+}
+
+/**
+ * Give every part of one series its place, 0 first, in one statement: a
+ * second tab moving a part at the same moment overwrites the order instead of
+ * failing on a row the first one inserted.
+ */
+export function seriesPositionsSql(userId: string, parts: readonly number[]): Prisma.Sql {
+  if (!userId) throw new Error("Missing user ID");
+  if (parts.length === 0 || new Set(parts).size !== parts.length) throw new Error("Parts must be distinct and non-empty");
+  const rows = parts.map((h, position) => Prisma.sql`(${userId}, ${h}, ${position})`);
+  return Prisma.sql`INSERT INTO series_positions (user_id, hashtag, position) VALUES ${Prisma.join(rows)}
+    ON CONFLICT (user_id, hashtag) DO UPDATE SET position = EXCLUDED.position, updated_at = NOW()`;
 }

@@ -576,11 +576,32 @@ is never a series relation of itself (`sameWork` is asked first).
   Every result carries `Item.series` (`{size, matching?}`) for the badge.
 - The details show every part (`SeriesStrip`, read live through
   `getSeriesParts`) and "not part of this series", which stores `not_series`
-  with each other part and re-reads the gallery's first page.
+  with each other part, drops the title's stored place, and re-reads the
+  gallery's first page.
+- **Hand-made series** need no new kind of answer. "add a title…" /
+  "add to a series…" (`SeriesPicker`, a search over every part) runs
+  `joinSeries`: one transaction stores `series` with every part of the target
+  series (or with the one target title), `not_series` with the parts of the
+  series the title leaves, and drops its stored place. A title is in at most
+  one series because `findSeries` joins components, so leaving the old one has
+  to be stored. A joined title need not share a credit or a word: an explicit
+  `series` answer is a link on its own. `MAX_SERIES_PARTS` (200) caps a join.
+- **Moved parts** (migration `9g_series_positions`): "earlier" / "later" in the
+  strip swaps a part with its neighbour and stores the whole series' order in
+  `series_positions(user_id, hashtag, position)` (`seriesPositionsSql`; FK to
+  the title, `ON DELETE CASCADE`). `placeOrdered` applies it after
+  `orderParts`: stored parts come by position, a part with no stored place
+  (a new chapter, a title just joined) right after the stored part before it in
+  the automatic order, or first when none is. "automatic order" deletes the
+  series' rows; `getSeriesParts` says `customOrder` so the strip offers it. A
+  place outlives the series it was given in only until it leaves or joins one,
+  both of which drop it. The fold and the card's first unread part use this
+  order too, because they read `findSeries`' groups.
 - `/api/scrape` answers a preview with `seriesParts` (`countSeriesParts`): the
   saved parts of the series it continues, the title's own saved copy excluded;
   a failure gives 0. The add list and quick add say so; it is not a warning.
-- Series answers bust `seriesTag` and `titlesListTag` only: no title changes.
+- Series answers, joins and moves bust `seriesTag` and `titlesListTag` only:
+  no title changes.
   Stats, the read log and swipe ignore series.
 
 ### Search box (`lib/search.ts`)

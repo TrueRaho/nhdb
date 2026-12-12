@@ -18,7 +18,7 @@ import type { ScrapeResult } from "../lib/scrape-payload";
 import { UsageLimitError } from "../lib/usage-limits";
 import { MAX_COMMIT_BATCH } from "../lib/commit-batch";
 import { markDistinct, mergeDuplicates } from "../lib/duplicates";
-import { confirmSeries, leaveSeries, rejectSeries } from "../lib/series";
+import { confirmSeries, joinSeries, leaveSeries, moveSeriesPart, rejectSeries, resetSeriesOrder } from "../lib/series";
 
 // Every write that adds, changes or removes titles invalidates the same reads,
 // so they all end here and a new write path cannot forget one. updateTag gives
@@ -262,15 +262,17 @@ export async function markDistinctAction(hashtags: number[]): Promise<{ ok: true
   }
 }
 
-// A title's series for the details' strip, in reading order; [] when it is
-// not part of one.
-export async function getSeriesAction(hashtag: number): Promise<Item[]> {
+// A title's series for the details' strip, in reading order (no parts when it
+// is not part of one), and whether the user set that order.
+export async function getSeriesAction(hashtag: number): Promise<{ parts: Item[]; customOrder: boolean }> {
   const userId = await requireUserId();
-  return (await getSeriesParts(userId, hashtag)).map(dbTitleToItem);
+  const { parts, customOrder } = await getSeriesParts(userId, hashtag);
+  return { parts: parts.map(dbTitleToItem), customOrder };
 }
 
-// The user's answers about series change no title, only which titles fold
-// into one card: the series index and the gallery's pages.
+// The user's answers about series (and the order of their parts) change no
+// title, only which titles fold into one card and which part a card shows:
+// the series index and the gallery's pages.
 function invalidateSeries(userId: string) {
   updateTag(seriesTag(userId));
   updateTag(titlesListTag(userId));
@@ -305,4 +307,22 @@ export async function rejectSeriesAction(hashtags: number[]): Promise<{ ok: true
 export async function leaveSeriesAction(hashtag: number): Promise<{ ok: true } | { error: string }> {
   const userId = await requireUserId();
   return answerSeries(userId, "leaving a series", () => leaveSeries(userId, hashtag));
+}
+
+// "Add to a series" in a title's details: `moving` joins `target`'s series, or
+// the two start one.
+export async function joinSeriesAction(moving: number, target: number): Promise<{ ok: true } | { error: string }> {
+  const userId = await requireUserId();
+  return answerSeries(userId, "joining a series", () => joinSeries(userId, moving, target));
+}
+
+// "Earlier" / "later" on a part in the details' strip, and "automatic order".
+export async function moveSeriesPartAction(hashtag: number, step: -1 | 1): Promise<{ ok: true } | { error: string }> {
+  const userId = await requireUserId();
+  return answerSeries(userId, "moving a part", () => moveSeriesPart(userId, hashtag, step));
+}
+
+export async function resetSeriesOrderAction(hashtag: number): Promise<{ ok: true } | { error: string }> {
+  const userId = await requireUserId();
+  return answerSeries(userId, "resetting a series' order", () => resetSeriesOrder(userId, hashtag));
 }

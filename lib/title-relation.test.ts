@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  findSameWorkGroups, findSeries, fullTitlesMatch, nameCore, namesMatch, orderParts, sameWork, seriesRelation,
+  findSameWorkGroups, findSeries, fullTitlesMatch, nameCore, namesMatch, orderParts, placeOrdered, sameWork, seriesRelation,
   type WorkCandidate,
 } from "./title-relation";
 
@@ -206,6 +206,33 @@ describe("orderParts", () => {
   it("breaks ties by upload date, unknown dates last, then by hashtag", () => {
     expect(order([5, "Kaze no Oka", "", 200], [3, "Kaze no Oka", "", 100], [4, "Kaze no Oka"], [2, "Kaze no Oka"])).toEqual([3, 5, 2, 4]);
   });
+
+  it("keeps the places the user moved parts to", () => {
+    const parts = [title(1, "Kaze no Oka"), title(2, "Kaze no Oka 2"), title(3, "Kaze no Oka 3")];
+    const moved = new Map([[3, 0], [1, 1], [2, 2]]);
+    expect(orderParts(parts, undefined, moved).map((t) => t.hashtag)).toEqual([3, 1, 2]);
+    // No stored places: the automatic order.
+    expect(orderParts(parts, undefined, new Map()).map((t) => t.hashtag)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("placeOrdered", () => {
+  const ids = (...hs: number[]) => hs.map((hashtag) => ({ hashtag }));
+  const place = (auto: number[], order: [number, number][]) =>
+    placeOrdered(ids(...auto), new Map(order)).map((t) => t.hashtag);
+
+  it("puts a part that joined later where the automatic order puts it among the placed ones", () => {
+    // The user ordered 30, 10, 20; 25 joined later and follows 20 by its name.
+    expect(place([10, 20, 25, 30], [[30, 0], [10, 1], [20, 2]])).toEqual([30, 10, 20, 25]);
+    // A newcomer the names put before every placed part goes first.
+    expect(place([5, 10, 20], [[20, 0], [10, 1]])).toEqual([5, 20, 10]);
+    // Several newcomers after one part keep their automatic order.
+    expect(place([10, 11, 12, 20], [[20, 0], [10, 1]])).toEqual([20, 10, 11, 12]);
+  });
+
+  it("ignores places of titles that are not among the parts", () => {
+    expect(place([1, 2], [[9, 0]])).toEqual([1, 2]);
+  });
 });
 
 describe("findSeries", () => {
@@ -238,6 +265,16 @@ describe("findSeries", () => {
     expect(findSeries(titles, { notSeries: [[1, 2], [1, 3]] })).toEqual({
       series: [], suggestions: [{ members: [3, 2], links: [[2, 3]] }],
     });
+  });
+
+  it("joins titles the user put in one series even when the names have nothing in common", () => {
+    const titles = [kumo(1, "Kaze no Oka"), title(2, "Hoshi no Michi", { artists: ["ame"] }), title(3, "Tsuki no Niwa")];
+    expect(findSeries(titles, { series: [[1, 2], [2, 3]] }).series).toEqual([[1, 2, 3]]);
+  });
+
+  it("orders a series by the places the user gave its parts", () => {
+    const titles = [kumo(1, "Kaze no Oka"), kumo(2, "Kaze no Oka 2"), kumo(3, "Kaze no Oka 3")];
+    expect(findSeries(titles, { order: new Map([[2, 0], [3, 1], [1, 2]]) }).series).toEqual([[2, 3, 1]]);
   });
 
   it("keeps one work's copies out of each other's series, but in the series of its parts", () => {

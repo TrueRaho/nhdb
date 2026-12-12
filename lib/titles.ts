@@ -498,20 +498,27 @@ export async function queryTitles(userId: string, p: QueryParams): Promise<Query
 }
 
 /**
- * The parts of the title's series in reading order, for the details' strip;
- * [] when it is not part of one. Read live, like the add flow's lookups: the
- * strip shows which parts are read.
+ * The parts of the title's series in reading order, for the details' strip
+ * (none when it is not part of one), and whether the user set that order by
+ * moving a part. Rows are read live, like the add flow's lookups: the strip
+ * shows which parts are read.
  */
-export async function getSeriesParts(userId: string, hashtag: number): Promise<TitleWithRelations[]> {
+export async function getSeriesParts(
+  userId: string, hashtag: number,
+): Promise<{ parts: TitleWithRelations[]; customOrder: boolean }> {
   assertUserId(userId);
-  if (!isHashtag(hashtag)) return [];
+  const none = { parts: [], customOrder: false };
+  if (!isHashtag(hashtag)) return none;
   const index = await getSeriesIndex(userId);
   const s = index.of[hashtag];
-  if (s === undefined) return [];
+  if (s === undefined) return none;
   const parts = index.series[s];
   const rows = await getTitlesByHashtags(userId, [...parts]);
   const order = new Map(parts.map((h, i) => [h, i]));
-  return rows.sort((a, b) => (order.get(a.hashtag) ?? 0) - (order.get(b.hashtag) ?? 0));
+  return {
+    parts: rows.sort((a, b) => (order.get(a.hashtag) ?? 0) - (order.get(b.hashtag) ?? 0)),
+    customOrder: index.ordered.includes(s),
+  };
 }
 
 /**

@@ -9,7 +9,10 @@ vi.mock("../lib/titles", () => ({
   getUnnamedHashtags: vi.fn(), deleteTitles: vi.fn(), getSeriesParts: vi.fn(),
 }));
 vi.mock("../lib/duplicates", () => ({ mergeDuplicates: vi.fn(), markDistinct: vi.fn() }));
-vi.mock("../lib/series", () => ({ confirmSeries: vi.fn(), rejectSeries: vi.fn(), leaveSeries: vi.fn() }));
+vi.mock("../lib/series", () => ({
+  confirmSeries: vi.fn(), rejectSeries: vi.fn(), leaveSeries: vi.fn(), joinSeries: vi.fn(), moveSeriesPart: vi.fn(),
+  resetSeriesOrder: vi.fn(),
+}));
 import * as actions from "./actions";
 import * as duplicates from "../lib/duplicates";
 import * as series from "../lib/series";
@@ -47,6 +50,9 @@ const protectedCalls: [string, () => Promise<unknown>][] = [
   ["one series", () => actions.confirmSeriesAction([1, 2])],
   ["not a series", () => actions.rejectSeriesAction([1, 2])],
   ["leave a series", () => actions.leaveSeriesAction(1)],
+  ["join a series", () => actions.joinSeriesAction(1, 2)],
+  ["move a part", () => actions.moveSeriesPartAction(1, 1)],
+  ["automatic order", () => actions.resetSeriesOrderAction(1)],
 ];
 
 describe("Server Action authorization", () => {
@@ -377,6 +383,9 @@ describe("series", () => {
     ["one series", () => actions.confirmSeriesAction([10, 20]), () => series.confirmSeries],
     ["not a series", () => actions.rejectSeriesAction([10, 20]), () => series.rejectSeries],
     ["leave a series", () => actions.leaveSeriesAction(10), () => series.leaveSeries],
+    ["join a series", () => actions.joinSeriesAction(10, 20), () => series.joinSeries],
+    ["move a part", () => actions.moveSeriesPartAction(10, -1), () => series.moveSeriesPart],
+    ["automatic order", () => actions.resetSeriesOrderAction(10), () => series.resetSeriesOrder],
   ] as const)("%s: answers for the session's user and busts the series and the gallery pages", async (_, call, op) => {
     vi.mocked(op()).mockResolvedValue(undefined as never);
     expect(await call()).toEqual({ ok: true });
@@ -394,9 +403,20 @@ describe("series", () => {
     expect(updateTag).not.toHaveBeenCalled();
   });
 
-  it("reads a title's parts as Items, in the order given", async () => {
-    vi.mocked(titles.getSeriesParts).mockResolvedValue([title(3), title(1)] as never);
-    expect((await actions.getSeriesAction(1)).map((i) => i.hashtag)).toEqual([3, 1]);
+  it("reads a title's parts as Items, in the order given, and whether the user set it", async () => {
+    vi.mocked(titles.getSeriesParts).mockResolvedValue({ parts: [title(3), title(1)], customOrder: true } as never);
+    const res = await actions.getSeriesAction(1);
+    expect(res.parts.map((i) => i.hashtag)).toEqual([3, 1]);
+    expect(res.customOrder).toBe(true);
     expect(titles.getSeriesParts).toHaveBeenCalledWith("user-a", 1);
+  });
+
+  it("passes what to join and where, and which way a part moves", async () => {
+    vi.mocked(series.joinSeries).mockResolvedValue([20, 10]);
+    vi.mocked(series.moveSeriesPart).mockResolvedValue([10, 20]);
+    await actions.joinSeriesAction(10, 20);
+    await actions.moveSeriesPartAction(10, -1);
+    expect(series.joinSeries).toHaveBeenCalledWith("user-a", 10, 20);
+    expect(series.moveSeriesPart).toHaveBeenCalledWith("user-a", 10, -1);
   });
 });

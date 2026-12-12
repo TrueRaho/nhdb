@@ -18,7 +18,7 @@ import { markReadSql } from "../lib/read-log";
 import { AUDIT_TITLES_SQL, auditTitleIds, parseAuditTitles } from "../scripts/lib/audit-title-ids";
 import { accountDeletionSql } from "../lib/account-deletion";
 import { mergeTitlesSql } from "../lib/title-merge";
-import { pairVerdictSql } from "../lib/title-pairs";
+import { pairVerdictSql, seriesPositionsSql } from "../lib/title-pairs";
 
 const databaseUrl = process.env.NHDB_TEST_DATABASE_URL;
 const psql = process.env.PG_BIN_DIR ? join(process.env.PG_BIN_DIR, "psql") : "psql";
@@ -305,6 +305,37 @@ describe.skipIf(!databaseUrl)("multi-user PostgreSQL migration", { timeout: DB_T
       query(withLiterals(fold));
       expect(query("SELECT alter_name FROM titles WHERE hashtag = 41")).toBe("Mine");
       expect(query(withLiterals(mergeTitlesSql("u", 999, [42])[0]))).toBe("");
+    });
+  });
+
+  describe("9g_series_positions", () => {
+    const title = (id: string): ScrapeResult => ({
+      source: "nhentai", source_id: id, url: `https://nhentai.net/g/${id}/`, title_name: "Title",
+      image_link: "", pages: 1, uploaded_at: null, tags: [], artists: [], groups: [], characters: [], parodies: [],
+    });
+    const save = (...ids: string[]) => { for (const id of ids) query(withLiterals(titleUpsertSql("u", title(id)))); };
+    const places = () => query("SELECT hashtag, position FROM series_positions ORDER BY position");
+
+    it("gives every part its place, overwrites the order, and drops a place with its title", () => {
+      save("41", "42", "43");
+      query(withLiterals(seriesPositionsSql("u", [42, 41, 43])));
+      expect(places()).toBe("42|0\n41|1\n43|2");
+      // A move rewrites every part's place in one statement.
+      query(withLiterals(seriesPositionsSql("u", [41, 42, 43])));
+      expect(places()).toBe("41|0\n42|1\n43|2");
+      query("DELETE FROM titles WHERE user_id = 'u' AND hashtag = 42");
+      expect(places()).toBe("41|0\n43|2");
+    });
+
+    it("holds places of one user's titles only, within a collection's size", () => {
+      save("41");
+      expect(() => query(withLiterals(seriesPositionsSql("u", [999])))).toThrow(/series_positions_title_fkey/);
+      expect(() => query(withLiterals(seriesPositionsSql("other", [41])))).toThrow(/series_positions_title_fkey/);
+      expect(() => query("INSERT INTO series_positions (user_id, hashtag, position) VALUES ('u', 41, -1)"))
+        .toThrow(/series_positions_position_check/);
+      expect(() => query("INSERT INTO series_positions (user_id, hashtag, position) VALUES ('u', 41, 5000)"))
+        .toThrow(/series_positions_position_check/);
+      expect(query("SELECT count(*) FROM series_positions")).toBe("0");
     });
   });
 
